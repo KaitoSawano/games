@@ -78,7 +78,14 @@ jobs:
           cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master' }}
 
       - name: Build debug APK
-        run: gradle assembleDebug --no-daemon --stacktrace
+        run: |
+          # Retry the whole build: dependency servers occasionally rate-limit CI runners (HTTP 429).
+          for attempt in 1 2 3; do
+            if gradle assembleDebug --no-daemon --stacktrace; then exit 0; fi
+            echo "Build attempt $attempt failed; retrying in $((attempt * 30))s..."
+            sleep $((attempt * 30))
+          done
+          exit 1
 
       - name: Upload APK
         uses: actions/upload-artifact@v4

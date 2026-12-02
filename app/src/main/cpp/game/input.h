@@ -14,13 +14,13 @@ struct InputState {
 
   // One-shot events (edges), cleared after each simulation step.
   bool jumpPressed = false, scanPressed = false, usePressed = false;
-  bool landPressed = false, warpPressed = false, invPressed = false;
+  bool landPressed = false, warpPressed = false, invPressed = false, camPressed = false;
   bool tapped = false;
   float tapX = 0.0f, tapY = 0.0f;
 
   void clearEdges() {
     jumpPressed = scanPressed = usePressed = false;
-    landPressed = warpPressed = invPressed = false;
+    landPressed = warpPressed = invPressed = camPressed = false;
     tapped = false;
     lookDX = lookDY = 0.0f;
   }

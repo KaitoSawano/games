@@ -68,6 +68,15 @@ struct StarSystem {
 
 StarSystem generateSystem(uint64_t universeSeed, int gx, int gy, int gz);
 
+// Cheap preview of a galaxy cell's star (name and class) without generating its planets.
+struct StarPeek {
+  std::string name;
+  Star star;
+};
+StarPeek peekStar(uint64_t universeSeed, int gx, int gy, int gz);
+// Jitter in [0,1)^3 that places the star inside its galaxy cell.
+Vec3 galaxyCellOffset(uint64_t universeSeed, int gx, int gy, int gz);
+
 // Height in metres relative to the nominal radius, for a unit direction.
 float terrainHeight(const PlanetParams& p, const Vec3d& dir);
 // Surface albedo for a terrain point (slope: 0 flat .. 1 vertical).

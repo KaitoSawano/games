@@ -30,9 +30,24 @@ Uji logika di PC (tanpa GPU): `g++ -std=c++17 -O2 -o sim_test tests/sim_test.cpp
 | D | USE (landmark / naik pesawat) | LAND / LAUNCH / ABORT |
 | E | RUN | WARP (butuh 25 Sodium & jarak 8 km dari permukaan) / EXIT saat mendarat |
 | INV | buka inventaris; ketuk item untuk memakainya | |
+| CAM | ganti kamera orang ketiga (TPP) ↔ orang pertama | ganti kamera chase ↔ kokpit |
 
 Resource: **Oxygen** → life support, **Sodium** → hazard protection + bahan warp, **Carbon** → energi
 jetpack/mining beam, **Ferrite** → perbaikan shield.
+
+## Fitur realisme terbaru
+
+* **Kamera TPP/FPP:** default orang ketiga (over-the-shoulder) dengan model astronot yang berjalan, berayun, dan
+  menyemburkan api jetpack; di pesawat ada chase camera atau pandangan kokpit. Transisi kamera dihaluskan.
+* **Bintang beneran:** 1.330 bintang di langit adalah sistem bintang tetangga yang nyata (galaksi dibuat dari grid
+  seed): masing-masing punya kelas (biru/putih/kuning/merah), warna, kecerahan sesuai jarak, glow dan diffraction
+  spike. Bintang lokal tampil sebagai matahari dengan glare. Latar belakang berisi ribuan bintang prosedural
+  berkelap-kelip dengan variasi magnitudo dan pita galaksi.
+* **Warp ke bintang yang dibidik:** arahkan pesawat ke sebuah bintang (kerucut 5°), HUD menampilkan nama dan jaraknya
+  dalam tahun cahaya; tombol WARP membawa Anda tepat ke sistem itu. Ada efek streak bintang dan kilatan.
+* **Meter kecepatan di atas bar status:** m/s atau km/s, persentase kecepatan cahaya (c), gauge logaritmik sampai c;
+  saat warp menampilkan kelipatan c (hingga 50.000x).
+* **Awan dinamis** pada planet beratmosfer dan halo atmosfer dari luar angkasa.
 
 ## Arsitektur
 
@@ -63,6 +78,9 @@ Poin teknis utama:
 
 Dirancang agar stabil di mobile dan bisa dibuild di GitHub Actions, sehingga disederhanakan:
 
+* **Kecepatan cahaya:** satu sistem dipadatkan menjadi ±600 km, jadi kecepatan pesawat di dalam sistem hanya
+  sekitar 0,009% c (28 km/s). Kecepatan di atas c hanya ada pada animasi warp antarbintang; meter c dihitung
+  dari kecepatan nyata dengan c = 299.792.458 m/s. Jarak antarbintang (±4 ly per sel) tidak ditempuh secara fisik.
 * **Skala planet** 1,5–4,2 km radius (NMS: puluhan–ratusan km); jarak antarplanet 60–100 km dengan pulse drive.
 * **Planet statis** (tidak berotasi/mengorbit), jadi **tidak ada siklus siang-malam**; sisi malam permanen ada
   di sisi planet yang membelakangi bintang. Player memulai di sisi siang.

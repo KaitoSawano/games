@@ -313,6 +313,36 @@ void Hud::render(Game& g, TouchController& tc, int w, int h, float ui) {
 
   // ---- status bars
   float bx = pad, by = pad, bh = 15.0f * ui, rowH = bh + 7.0f * ui, bw = 150.0f * ui;
+  {
+    // Speed readout above the bars: m/s or km/s, percent of light speed, and a log gauge up to c.
+    const float c = kLightSpeed;
+    float v = g.displaySpeed();
+    bool warp = g.warpT > 0.0f;
+    char b1[64], b2[64];
+    if (warp) {
+      std::snprintf(b1, sizeof(b1), "WARP DRIVE");
+      std::snprintf(b2, sizeof(b2), "%.0fX LIGHT SPEED", g.speedInC());
+    } else {
+      if (v < 1000.0f) std::snprintf(b1, sizeof(b1), "%.0f M/S", v);
+      else std::snprintf(b1, sizeof(b1), "%.2f KM/S", v / 1000.0f);
+      std::snprintf(b2, sizeof(b2), "%.5f%% OF C", (double)v / (double)c * 100.0);
+    }
+    float panelW = 7.0f * 6.0f * (float)fs + 6.0f + bw + 12.0f;
+    float lineA = 10.0f * (float)(fs + 1), lineB = 10.0f * (float)fs, gh = 9.0f * ui;
+    float panelH = lineA + lineB + gh + 16.0f;
+    rect(bx - 6, by - 6, panelW, panelH, kPanel, 0.45f);
+    Vec3 hi = warp ? Vec3(0.5f, 0.95f, 1.0f) : kWhite;
+    text(b1, bx, by, fs + 1, hi, 1.0f);
+    text(b2, bx, by + lineA, fs, warp ? kCyan : Vec3(0.75f, 0.85f, 0.95f), 0.95f);
+    float gy = by + lineA + lineB + 4.0f, gw = panelW - 12.0f - 8.0f * (float)fs;
+    rect(bx, gy, gw, gh, Vec3(0, 0, 0), 0.55f);
+    float frac = warp ? 1.0f : saturate(std::log10(std::max(v, 1.0f)) / std::log10(c));
+    Vec3 gc = warp ? Vec3(0.4f, 0.9f, 1.0f) : Vec3(1.0f, 0.65f, 0.25f);
+    rect(bx + 1, gy + 1, (gw - 2) * frac, gh - 2, gc, 0.95f);
+    for (int k = 1; k < 8; k++) rect(bx + gw * (float)k / std::log10(c), gy, 1.0f, gh * 0.45f, kWhite, 0.35f);
+    text("C", bx + gw + 5.0f, gy + (gh - 7.0f * (float)fs) * 0.5f, fs, Vec3(1.0f, 0.9f, 0.4f), 1.0f);
+    by += panelH + 4.0f;
+  }
   rect(bx - 6, by - 6, 7.0f * 6.0f * (float)fs + 6.0f + bw + 12.0f, rowH * (onFoot ? 4 : 2) + 8.0f, kPanel, 0.45f);
   if (onFoot) {
     bar(bx, by, bw, bh, g.shield / 100.0f, Vec3(0.3f, 0.75f, 1.0f), "SHIELD", fs);
@@ -389,6 +419,27 @@ void Hud::render(Game& g, TouchController& tc, int w, int h, float ui) {
     }
   }
 
+  // ---- warp targeting (ship): reticle, aimed star and prompt
+  if (!onFoot && !g.sLanded) {
+    ring(cx, cy, 18.0f * ui, 2.0f, kWhite, 0.45f);
+    rect(cx - 1.5f, cy - 1.5f, 3.0f, 3.0f, kWhite, 0.8f);
+    if (g.warpTargetValid) {
+      const NeighborStar& t = g.neighbors[(size_t)g.warpTargetIdx];
+      float sx, sy, d;
+      if (g.project(g.camPos + toD(t.dir) * 1.0e7, W, H, sx, sy, d)) {
+        ring(sx, sy, 26.0f * ui, 3.0f, Vec3(1.0f, 0.9f, 0.4f), 0.95f);
+        line(sx - 34.0f * ui, sy, sx - 20.0f * ui, sy, 2.0f, Vec3(1.0f, 0.9f, 0.4f), 0.9f);
+        line(sx + 34.0f * ui, sy, sx + 20.0f * ui, sy, 2.0f, Vec3(1.0f, 0.9f, 0.4f), 0.9f);
+        char b[96];
+        std::snprintf(b, sizeof(b), "%s  %.1f LY", t.name.c_str(), t.distLy);
+        text(b, sx, sy + 32.0f * ui, fs, Vec3(1.0f, 0.9f, 0.4f), 1.0f, 1);
+      }
+      text("WARP TARGET LOCKED - PRESS WARP", W * 0.5f, H * 0.72f, fs, Vec3(1.0f, 0.9f, 0.4f), 0.95f, 1);
+    } else if (g.warpT <= 0.0f) {
+      text("AIM AT A STAR TO PLOT A WARP JUMP", W * 0.5f, H * 0.72f, std::max(1, fs - 1), Vec3(0.75f, 0.85f, 0.95f), 0.8f, 1);
+    }
+  }
+
   // ---- markers
   int markers = 0;
   for (size_t i = 0; i < g.sys.planets.size() && markers < 30; i++) {
@@ -444,7 +495,7 @@ void Hud::render(Game& g, TouchController& tc, int w, int h, float ui) {
     float a = saturate((16.0f - g.introTimer) / 3.0f);
     int sc = std::max(1, fs - 1);
     text("LEFT STICK: MOVE   DRAG RIGHT SIDE: LOOK", W * 0.5f, H - 36.0f * ui - 10.0f * (float)sc, sc, kWhite, a, 1);
-    text("JUMP: TAP TO JUMP, HOLD FOR JETPACK   MINE: HOLD ON A DEPOSIT   SCAN: TAG RESOURCES", W * 0.5f,
+    text("JUMP: TAP/HOLD JETPACK   MINE: HOLD ON A DEPOSIT   SCAN: TAG RESOURCES   CAM: 1ST/3RD PERSON", W * 0.5f,
          H - 36.0f * ui, sc, kWhite, a, 1);
   }
 
@@ -502,7 +553,28 @@ void Hud::render(Game& g, TouchController& tc, int w, int h, float ui) {
   }
 
   // ---- warp flash overlay (drawn last so it covers everything)
-  if (g.warpFlash > 0.0f) rect(0, 0, W, H, Vec3(0.85f, 0.92f, 1.0f), saturate(g.warpFlash));
+  if (g.warpT > 0.0f) {
+    // Star streaks rushing outward from the centre, strongest around the jump.
+    float inten = saturate(std::sin(kPi * saturate(g.warpT / 3.2f)));
+    float maxR = std::sqrt(W * W + H * H) * 0.6f;
+    for (int i = 0; i < 170; i++) {
+      uint64_t hh = hashCombine((uint64_t)i, 1234u);
+      float ang = u01(hh) * 2.0f * kPi;
+      float speedK = 0.6f + 1.4f * u01(hashCombine(hh, 3u));
+      float phase = u01(hashCombine(hh, 2u)) + g.warpT * speedK;
+      phase -= std::floor(phase);
+      float r0 = phase * phase * maxR + 12.0f * ui;
+      float len = (8.0f + 0.35f * r0) * inten;
+      float ca = std::cos(ang), sa = std::sin(ang);
+      Vec3 col = lerp(Vec3(0.65f, 0.8f, 1.0f), Vec3(1.0f, 0.95f, 0.85f), u01(hashCombine(hh, 4u)));
+      line(cx + ca * r0, cy + sa * r0, cx + ca * (r0 + len), cy + sa * (r0 + len), (1.0f + 1.5f * phase) * ui * 0.6f, col,
+           inten * (0.3f + 0.7f * phase));
+    }
+  }
+  if (g.warpFlash > 0.0f) {
+    float f = saturate(g.warpFlash);
+    rect(0, 0, W, H, Vec3(0.85f, 0.92f, 1.0f), f * f * f);
+  }
 
   flush();
 }

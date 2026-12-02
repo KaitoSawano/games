@@ -135,6 +135,9 @@ void Game::loadSystem(int x, int y, int z) {
   scanned.clear();
   particles.clear();
   nearIdx = 0;
+  buildNeighbors();
+  warpTargetValid = false;
+  warpTargetIdx = -1;
 }
 
 void Game::newGame(uint64_t seed) {
@@ -164,6 +167,7 @@ void Game::newGame(uint64_t seed) {
   discovered.clear();
   introTimer = 0.0f;
   mode = Mode::OnFoot;
+  thirdPerson = true;
 
   if (start < 0) {
     start = 0;
@@ -273,6 +277,62 @@ void Game::startModeBlend() {
   blendT_ = 0.0f;
 }
 
+void Game::buildNeighbors() {
+  neighbors.clear();
+  const float cellLy = 4.0f;  // one galaxy cell spans about 4 light years
+  const Vec3 me = Vec3((float)gx, (float)gy, (float)gz) + galaxyCellOffset(universeSeed, gx, gy, gz);
+  for (int dz = -5; dz <= 5; dz++)
+    for (int dy = -5; dy <= 5; dy++)
+      for (int dx = -5; dx <= 5; dx++) {
+        if (dx == 0 && dy == 0 && dz == 0) continue;
+        int x = gx + dx, y = gy + dy, z = gz + dz;
+        Vec3 pos = Vec3((float)x, (float)y, (float)z) + galaxyCellOffset(universeSeed, x, y, z);
+        Vec3 d = (pos - me) * cellLy;
+        float dist = length(d);
+        if (dist < 0.5f) continue;
+        StarPeek sp = peekStar(universeSeed, x, y, z);
+        float lum = 1.0f;
+        switch (sp.star.cls[0]) {
+          case 'B': lum = 6.0f; break;
+          case 'W': lum = 2.2f; break;
+          case 'R': lum = 0.35f; break;
+          default: lum = 1.0f; break;
+        }
+        float I = lum * 16.0f / (dist * dist);
+        NeighborStar n;
+        n.gx = x; n.gy = y; n.gz = z;
+        n.dir = d / dist;
+        n.distLy = dist;
+        n.color = sp.star.color;
+        n.intensity = clampf(0.25f + 0.75f * std::sqrt(I), 0.2f, 1.6f);
+        n.sizePx = 12.0f + 80.0f * clampf(I, 0.0f, 1.5f);
+        n.name = sp.name;
+        neighbors.push_back(n);
+      }
+}
+
+void Game::updateWarpTarget() {
+  warpTargetValid = false;
+  warpTargetIdx = -1;
+  if (mode != Mode::InShip || sLanded || warpT > 0.0f) return;
+  Vec3 fwd = rotate(sQuat, Vec3(0, 0, -1));
+  float best = 0.9962f;  // 5 degree aiming cone
+  for (size_t i = 0; i < neighbors.size(); i++) {
+    float d = dot(fwd, neighbors[i].dir);
+    if (d > best) { best = d; warpTargetIdx = (int)i; }
+  }
+  warpTargetValid = warpTargetIdx >= 0;
+}
+
+float Game::speedInC() const {
+  if (warpT > 0.0f) {
+    float s = warpT < 1.3f ? warpT / 1.3f : 1.0f - (warpT - 1.3f) / 1.9f;
+    s = saturate(s);
+    return 1.0f + 49999.0f * s * s * s;
+  }
+  return displaySpeed() / kLightSpeed;
+}
+
 void Game::updateNearestBody() {
   Vec3d ap = (mode == Mode::OnFoot) ? pPos : sPos;
   double best = 1e30;
@@ -294,6 +354,11 @@ void Game::update(float dt, const InputState& in) {
   frame_++;
   introTimer += dt;
   if (in.invPressed) invOpen = !invOpen;
+  if (in.camPressed) {
+    thirdPerson = !thirdPerson;
+    startModeBlend();
+    addToast(thirdPerson ? "Camera: third person" : (mode == Mode::OnFoot ? "Camera: first person" : "Camera: cockpit view"));
+  }
   for (Toast& t : toasts) t.ttl -= dt;
   while (!toasts.empty() && toasts.front().ttl <= 0.0f) toasts.pop_front();
 
@@ -340,10 +405,12 @@ void Game::updateOnFoot(float dt, const InputState& in) {
   vTan = vTan + dv;
 
   const float g = P.p.gravity;
+  bool jetting = false;
   if (in.jumpPressed && pGrounded) {
     vUp = 6.5f;
     pGrounded = false;
   } else if (in.jumpHeld && !pGrounded && energy > 0.5f) {
+    jetting = true;
     vUp = std::min(vUp + (g + 11.0f) * dt, 11.0f);
     energy = std::max(0.0f, energy - 26.0f * dt);
     energyIdle = 0.0f;
@@ -376,6 +443,9 @@ void Game::updateOnFoot(float dt, const InputState& in) {
     pGrounded = false;
   }
   pVel = newVel;
+  pJetting = jetting;
+  pSpeedH = length(vTan);
+  if (pGrounded) walkPhase += pSpeedH * dt * 1.1f;
 }
 
 void Game::levelShipRoll(const Vec3& planetUp, float maxAng) {
@@ -434,10 +504,15 @@ void Game::updateShip(float dt, const InputState& in) {
     else if (alt < 150.0f && length(sVel) < 150.0f && near) { sLanding = true; addToast("Landing sequence engaged"); }
     else addToast("Descend below 150 m and slow down to land");
   }
+  updateWarpTarget();
   if (in.warpPressed) {
-    if (nearAlt < 8000.0) addToast("Warp needs a clear path: fly 8 km from any surface");
+    if (!warpTargetValid) addToast("Aim the ship at a star to select a warp destination");
+    else if (nearAlt < 8000.0) addToast("Warp needs a clear path: fly 8 km from any surface");
     else if (countOf(RES_SODIUM) < 25) addToast("Warp drive needs 25 Sodium");
     else {
+      const NeighborStar& tgt = neighbors[(size_t)warpTargetIdx];
+      warpDest[0] = tgt.gx; warpDest[1] = tgt.gy; warpDest[2] = tgt.gz;
+      addToast("Warp target locked: " + tgt.name + " (" + std::to_string((int)(tgt.distLy + 0.5f)) + " ly)");
       removeItem(RES_SODIUM, 25);
       warpT = 0.001f;
       warpSwapped = false;
@@ -704,14 +779,15 @@ void Game::updateMining(float dt, const InputState& in) {
   const Planet& P = sys.planets[(size_t)nearIdx];
   const Vec3d fwdD = toD(camFwd);
   int best = -1;
-  double bestT = 30.0;
+  const double minT = (double)camBack + 0.5;
+  double bestT = 30.0 + (double)camBack;
   for (size_t i = 0; i < R.nearEnts.size(); i++) {
     const Entity& e = R.nearEnts[i];
     if (!isResource(e.type) || R.mined.count(e.id)) continue;
     Vec3d c = P.center + e.pos + toD(e.up) * (double)(e.scale * 0.9f);
     Vec3d oc = c - camPos;
     double t = dot(oc, fwdD);
-    if (t < 0.5 || t > bestT) continue;
+    if (t < minT || t > bestT) continue;
     double d2 = dot(oc, oc) - t * t;
     double rr = (double)(e.hitRadius * e.scale);
     if (d2 < rr * rr) { best = (int)i; bestT = t; }
@@ -719,8 +795,14 @@ void Game::updateMining(float dt, const InputState& in) {
   energy = std::max(0.0f, energy - 9.0f * dt);
   energyIdle = 0.0f;
   beamActive = true;
-  beamStart = camPos + toD(camRight) * 0.28 - toD(camUp) * 0.22 + fwdD * 0.6;
-  beamEnd = best >= 0 ? camPos + fwdD * bestT : camPos + fwdD * 18.0;
+  if (thirdPerson) {
+    Vec3 pu = toF(normalize(pPos - P.center));
+    Vec3 pr = normalize(cross(pFwd, pu));
+    beamStart = pPos + toD(pu * 1.25f + pr * 0.3f + pFwd * 0.45f);
+  } else {
+    beamStart = camPos + toD(camRight) * 0.28 - toD(camUp) * 0.22 + fwdD * 0.6;
+  }
+  beamEnd = best >= 0 ? camPos + fwdD * bestT : camPos + fwdD * ((double)camBack + 18.0);
   if (best < 0) return;
 
   const Entity& e = R.nearEnts[(size_t)best];
@@ -802,10 +884,7 @@ void Game::updateWarp(float dt) {
 
 void Game::performJump() {
   jumpCount++;
-  uint64_t h = hashCombine(universeSeed, 1000u + (uint64_t)jumpCount);
-  static const int off[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
-  int d = (int)(h % 6u);
-  loadSystem(gx + off[d][0], gy + off[d][1], gz + off[d][2]);
+  loadSystem(warpDest[0], warpDest[1], warpDest[2]);
   const Planet& P0 = sys.planets[0];
   Vec3d toStar = normalize(-P0.center);
   sPos = P0.center + toStar * ((double)P0.p.radius * 9.0 + 8000.0);
@@ -838,12 +917,24 @@ void Game::updateCamera(float dt) {
     Vec3 f = fwd * std::cos(pPitch) + up * std::sin(pPitch);
     Vec3 u = cross(right, f);
     tq = quatFromBasis(right, u, -f);
-    tp = pPos + toD(up) * 1.75;
+    if (thirdPerson) {
+      camBack = 4.0f;
+      tp = pPos + toD(up * 1.55f + right * 0.55f - f * camBack);
+    } else {
+      camBack = 0.0f;
+      tp = pPos + toD(up) * 1.75;
+    }
   } else {
-    Vec3 fwd = rotate(sQuat, Vec3(0, 0, -1));
-    Vec3 up = rotate(sQuat, Vec3(0, 1, 0));
-    tp = sPos + toD(fwd * -13.5f + up * 4.2f);
-    tq = normalize(sQuat * quatAxisAngle(Vec3(1, 0, 0), -0.12f));
+    camBack = 0.0f;
+    if (thirdPerson) {
+      Vec3 fwd = rotate(sQuat, Vec3(0, 0, -1));
+      Vec3 up = rotate(sQuat, Vec3(0, 1, 0));
+      tp = sPos + toD(fwd * -13.5f + up * 4.2f);
+      tq = normalize(sQuat * quatAxisAngle(Vec3(1, 0, 0), -0.12f));
+    } else {
+      tp = sPos + toD(rotate(sQuat, Vec3(0, 1.0f, -1.1f)));
+      tq = sQuat;
+    }
   }
   if (nearAlt < 600.0) {
     const Planet& P = sys.planets[(size_t)nearIdx];
@@ -922,7 +1013,7 @@ void Game::prepareFrame(float asp) {
   sunAngRadius = clampf(sys.star.radius / (float)std::max(length(camPos), 1.0), 0.012f, 0.09f);
 
   nearP = clampf((float)nearestSurf * 0.05f, 0.25f, 2000.0f);
-  if (mode == Mode::InShip) nearP = std::min(nearP, 3.0f);
+  if (mode == Mode::InShip) nearP = std::min(nearP, thirdPerson ? 3.0f : 0.5f);
   farP = 2.0e6f;
 
   // Terrain streaming per planet.

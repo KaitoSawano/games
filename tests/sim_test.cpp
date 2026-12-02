@@ -52,6 +52,13 @@ int main() {
 
   InputState in;
   step(g, in, 240);
+  // Camera toggle: third person by default, first person after toggling.
+  CHECK(g.thirdPerson && g.camBack > 1.0f, "third-person camera is active by default");
+  in.camPressed = true;
+  step(g, in, 60);
+  CHECK(!g.thirdPerson && g.camBack == 0.0f, "camera toggles to first person");
+  in.camPressed = true;
+  step(g, in, 60);
   {
     const Planet& P = g.sys.planets[(size_t)g.nearIdx];
     Vec3d l = g.pPos - P.center;
@@ -147,9 +154,21 @@ int main() {
   in.brakeHeld = true; step(g, in, 120); in.brakeHeld = false;
   CHECK(g.nearAlt > 8000.0, "ship is clear of all surfaces for warp");
   std::string oldName = g.sys.name;
+  CHECK(g.neighbors.size() > 1000, "over a thousand real neighbouring stars are catalogued");
+  {
+    Vec3 f = g.neighbors[0].dir;
+    Vec3 right = normalize(cross(f, Vec3(0, 1, 0)));
+    Vec3 up = cross(right, f);
+    g.sQuat = quatFromBasis(right, up, -f);
+    step(g, in, 2);
+    CHECK(g.warpTargetValid, "aiming at a star selects it as the warp target");
+  }
+  std::string expect = g.neighbors[(size_t)g.warpTargetIdx].name;
   in.warpPressed = true;
+  step(g, in, 40);
+  CHECK(g.speedInC() > 1.0f, "speed readout exceeds the speed of light during warp");
   step(g, in, 4 * 60);
-  CHECK(g.sys.name != oldName && g.jumpCount == 1, "warp jump arrived in a new star system");
+  CHECK(g.sys.name == expect && g.jumpCount == 1, "warp arrives at the star that was aimed at");
   std::printf("new system: %s (%zu bodies)\n", g.sys.name.c_str(), g.sys.planets.size());
 
   // Dive to a planet of the new system and land.

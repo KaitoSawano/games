@@ -34,6 +34,20 @@ struct InvSlot {
   int count = 0;
 };
 
+// A neighbouring star of the galaxy as seen from the current system. These are the
+// real, reachable systems: the bright stars in the sky are warp destinations.
+struct NeighborStar {
+  int gx, gy, gz;
+  Vec3 dir;
+  float distLy;
+  Vec3 color;
+  float intensity;
+  float sizePx;
+  std::string name;
+};
+
+constexpr float kLightSpeed = 299792458.0f;  // m/s
+
 constexpr int kSlots = 16;
 constexpr int kStack = 250;
 constexpr float kShipGear = 2.0f;  // ship origin height above ground when landed
@@ -113,6 +127,19 @@ class Game {
   // Warp
   float warpT = 0.0f, warpFlash = 0.0f;
   bool warpSwapped = false;
+  std::vector<NeighborStar> neighbors;
+  bool warpTargetValid = false;
+  int warpTargetIdx = -1;
+  int warpDest[3] = {0, 0, 0};
+
+  // Camera mode and character animation
+  bool thirdPerson = true;
+  float camBack = 0.0f;
+  float walkPhase = 0.0f, pSpeedH = 0.0f;
+  bool pJetting = false;
+  float displaySpeed() const { return mode == Mode::OnFoot ? pSpeedH : sSpeed; }
+  // Speed expressed as a multiple of the speed of light (also > 1 during warp).
+  float speedInC() const;
 
   // Messages
   std::deque<Toast> toasts;
@@ -146,6 +173,8 @@ class Game {
   void updateWarp(float dt);
   void updateCamera(float dt);
   void performJump();
+  void buildNeighbors();
+  void updateWarpTarget();
   void interact();
   void usePoi(Poi& poi, PlanetRuntime& R);
   void discoverPoi(Poi& poi, PlanetRuntime& R);

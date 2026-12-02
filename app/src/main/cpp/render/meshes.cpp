@@ -265,6 +265,24 @@ void buildPrefabMesh(int id, MeshData& out) {
       b.box(Vec3(0, 1.1f, 2.4f), Vec3(0.07f, 0.6f, 0.6f), T(0.9f, 0.9f, 0.9f));
       break;
     }
+    case MESH_PLAYER:
+      // Astronaut (feet at the origin, facing -Z). Legs are a separate mesh so they can swing.
+      b.box(Vec3(0, 1.1f, 0), Vec3(0.28f, 0.35f, 0.17f), Vec3(0.86f, 0.87f, 0.91f));
+      b.box(Vec3(0, 0.74f, 0), Vec3(0.25f, 0.10f, 0.15f), Vec3(0.60f, 0.62f, 0.68f));
+      b.sphere(Vec3(0, 1.62f, 0), Vec3(0.21f, 0.23f, 0.22f), 8, 6, Vec3(0.88f, 0.90f, 0.94f));
+      b.sphere(Vec3(0, 1.62f, -0.10f), Vec3(0.17f, 0.14f, 0.13f), 8, 5, Vec3(0.4f, 1.4f, 1.8f));
+      b.box(Vec3(0, 1.15f, 0.27f), Vec3(0.22f, 0.33f, 0.10f), T(1.0f, 1.0f, 1.0f));
+      b.cone(Vec3(-0.12f, 0.82f, 0.30f), Vec3(-0.12f, 0.66f, 0.30f), 0.05f, 0.08f, 6, Vec3(0.25f, 0.25f, 0.28f));
+      b.cone(Vec3(0.12f, 0.82f, 0.30f), Vec3(0.12f, 0.66f, 0.30f), 0.05f, 0.08f, 6, Vec3(0.25f, 0.25f, 0.28f));
+      b.box(Vec3(-0.37f, 1.08f, -0.04f), Vec3(0.08f, 0.28f, 0.08f), Vec3(0.80f, 0.82f, 0.86f));
+      b.box(Vec3(0.37f, 1.08f, -0.04f), Vec3(0.08f, 0.28f, 0.08f), Vec3(0.80f, 0.82f, 0.86f));
+      b.box(Vec3(0, 1.25f, -0.175f), Vec3(0.12f, 0.08f, 0.01f), T(1.0f, 1.0f, 1.0f));
+      break;
+    case MESH_PLAYER_LEG:
+      // Single leg hanging down from a hip pivot at the origin.
+      b.box(Vec3(0, -0.38f, 0), Vec3(0.10f, 0.38f, 0.11f), Vec3(0.70f, 0.72f, 0.78f));
+      b.box(Vec3(0, -0.78f, -0.05f), Vec3(0.11f, 0.06f, 0.16f), Vec3(0.18f, 0.18f, 0.20f));
+      break;
     case MESH_CUBE: b.box(O, Vec3(0.5f, 0.5f, 0.5f), Vec3(-1, -1, -1)); break;
     case MESH_CYLINDER: b.cone(O, Vec3(0, 1, 0), 1.0f, 1.0f, 12, Vec3(-1, -1, -1)); break;
     case MESH_SPHERE: b.smoothSphere(32, Vec3(-1, -1, -1)); break;

@@ -154,6 +154,7 @@ uniform vec3 uSunset;
 uniform vec3 uSunColor;
 uniform float uSunAng;
 uniform vec3 uNebula;
+uniform float uTime;
 in vec2 vNdc;
 out vec4 outColor;
 
@@ -170,20 +171,25 @@ float vnoise(vec3 p) {
   float b = mix(mix(hash13(i + vec3(0, 0, 1)), hash13(i + vec3(1, 0, 1)), f.x), mix(hash13(i + vec3(0, 1, 1)), hash13(i + vec3(1, 1, 1)), f.x), f.y);
   return mix(a, b, f.z);
 }
-vec3 stars(vec3 d) {
+vec3 stars(vec3 d, float band) {
   vec3 col = vec3(0.0);
-  for (int layer = 0; layer < 2; layer++) {
-    float sc = (layer == 0) ? 60.0 : 130.0;
+  for (int layer = 0; layer < 3; layer++) {
+    float sc = (layer == 0) ? 38.0 : ((layer == 1) ? 85.0 : 170.0);
+    float thr = (layer == 0) ? 0.90 : ((layer == 1) ? 0.93 : 0.95);
+    thr -= band * 0.05;
     vec3 p = d * sc;
     vec3 id = floor(p);
     vec3 f = fract(p) - 0.5;
     float h = hash13(id + float(layer) * 17.0);
-    if (h > 0.965) {
+    if (h > thr) {
       vec3 off = vec3(hash13(id + 1.7), hash13(id + 3.1), hash13(id + 5.9)) - 0.5;
       float dd = length(f - off * 0.6);
-      float b = smoothstep(0.12, 0.0, dd) * (0.5 + 0.8 * hash13(id + 9.0));
-      vec3 tint = mix(vec3(0.7, 0.8, 1.0), vec3(1.0, 0.85, 0.7), hash13(id + 2.0));
-      col += tint * b;
+      float mag = hash13(id + 9.0);
+      float rad = (layer == 0) ? 0.20 : 0.13;
+      float b = smoothstep(rad * (0.6 + mag), 0.0, dd) * (0.4 + 1.2 * mag * mag);
+      float tw = 0.85 + 0.15 * sin(uTime * (2.0 + 6.0 * hash13(id + 4.0)) + h * 50.0);
+      vec3 tint = mix(vec3(0.65, 0.78, 1.0), vec3(1.0, 0.82, 0.62), hash13(id + 2.0));
+      col += tint * b * tw;
     }
   }
   return col;
@@ -192,7 +198,7 @@ void main() {
   vec3 dir = normalize(uFwd + uRight * (vNdc.x * uTanX) + uUp * (vNdc.y * uTanY));
   float band = exp(-pow(dir.y * 2.5 + 0.3 * sin(dir.x * 3.0), 2.0));
   float n1 = vnoise(dir * 3.0) * 0.6 + vnoise(dir * 7.0) * 0.4;
-  vec3 space = uNebula * (0.04 + 0.22 * band * n1) + stars(dir) * (0.9 + 0.6 * band);
+  vec3 space = uNebula * (0.04 + 0.28 * band * n1) + stars(dir, band) * (0.9 + 0.8 * band);
 
   float elev = dot(dir, uPlanetUp);
   float sunE = dot(uPlanetUp, uSunDir);
@@ -240,6 +246,91 @@ void main() {
   float a = 1.0 - dot(c, c);
   if (a <= 0.0) discard;
   outColor = vec4(vC.rgb, vC.a * a);
+}
+)";
+
+const char* kStarVS = R"(#version 300 es
+precision highp float;
+uniform mat4 uVP;
+uniform vec2 uScreen;
+layout(location = 0) in vec3 aDir;
+layout(location = 1) in vec2 aCorner;
+layout(location = 2) in vec4 aColSize;
+layout(location = 3) in float aInt;
+out vec2 vUV;
+out vec3 vCol;
+void main() {
+  vec4 c = uVP * vec4(aDir * 100.0, 1.0);
+  vec2 off = aCorner * aColSize.a * 2.0 / uScreen;
+  gl_Position = vec4(c.xy + off * c.w, c.z, c.w);
+  vUV = aCorner;
+  vCol = aColSize.rgb * aInt;
+}
+)";
+
+const char* kStarFS = R"(#version 300 es
+precision highp float;
+uniform float uFade;
+in vec2 vUV;
+in vec3 vCol;
+out vec4 outColor;
+void main() {
+  float r2 = dot(vUV, vUV);
+  float core = exp(-r2 * 45.0);
+  float halo = exp(-r2 * 10.0) * 0.30;
+  float spikeH = exp(-abs(vUV.y) * 70.0) * exp(-abs(vUV.x) * 5.0);
+  float spikeV = exp(-abs(vUV.x) * 70.0) * exp(-abs(vUV.y) * 5.0);
+  float v = core + halo + (spikeH + spikeV) * 0.55;
+  vec3 col = mix(vCol, vec3(length(vCol)), clamp(core, 0.0, 1.0) * 0.6) * v * uFade;
+  outColor = vec4(col, 1.0);
+}
+)";
+
+const char* kCloudVS = R"(#version 300 es
+precision highp float;
+uniform mat4 uVP;
+uniform mat4 uModel;
+layout(location = 0) in vec3 aPos;
+layout(location = 1) in vec3 aNormal;
+layout(location = 2) in vec3 aColor;
+out vec3 vN;
+out vec3 vP;
+void main() {
+  vP = aPos;
+  vN = normalize(mat3(uModel) * aNormal);
+  gl_Position = uVP * (uModel * vec4(aPos, 1.0));
+}
+)";
+
+const char* kCloudFS = R"(#version 300 es
+precision highp float;
+uniform vec3 uSunDir;
+uniform vec3 uColor;
+uniform float uCover;
+uniform float uTime;
+in vec3 vN;
+in vec3 vP;
+out vec4 outColor;
+float hash13(vec3 p) {
+  p = fract(p * 0.1031);
+  p += dot(p, p.yzx + 33.33);
+  return fract((p.x + p.y) * p.z);
+}
+float vnoise(vec3 p) {
+  vec3 i = floor(p);
+  vec3 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float a = mix(mix(hash13(i), hash13(i + vec3(1, 0, 0)), f.x), mix(hash13(i + vec3(0, 1, 0)), hash13(i + vec3(1, 1, 0)), f.x), f.y);
+  float b = mix(mix(hash13(i + vec3(0, 0, 1)), hash13(i + vec3(1, 0, 1)), f.x), mix(hash13(i + vec3(0, 1, 1)), hash13(i + vec3(1, 1, 1)), f.x), f.y);
+  return mix(a, b, f.z);
+}
+void main() {
+  vec3 p = normalize(vP) * 4.0 + vec3(uTime * 0.004, 0.0, uTime * 0.002);
+  float n = vnoise(p) * 0.55 + vnoise(p * 2.3) * 0.30 + vnoise(p * 5.1) * 0.15;
+  float cov = smoothstep(uCover - 0.10, uCover + 0.12, n);
+  float ndl = dot(normalize(vN), uSunDir);
+  float lit = clamp(ndl * 0.85 + 0.30, 0.12, 1.0);
+  outColor = vec4(uColor * lit, cov * 0.85);
 }
 )";
 
@@ -391,12 +482,47 @@ bool Renderer::init() {
   sky_.sunColor = glGetUniformLocation(p, "uSunColor");
   sky_.sunAng = glGetUniformLocation(p, "uSunAng");
   sky_.nebula = glGetUniformLocation(p, "uNebula");
+  sky_.time = glGetUniformLocation(p, "uTime");
 
   p = buildProgram(kPointVS, kPointFS);
   if (!p) return false;
   point_.id = p;
   point_.vp = glGetUniformLocation(p, "uVP");
   point_.scale = glGetUniformLocation(p, "uScale");
+
+  p = buildProgram(kStarVS, kStarFS);
+  if (!p) return false;
+  star_.id = p;
+  star_.vp = glGetUniformLocation(p, "uVP");
+  star_.screen = glGetUniformLocation(p, "uScreen");
+  star_.fade = glGetUniformLocation(p, "uFade");
+
+  p = buildProgram(kCloudVS, kCloudFS);
+  if (!p) return false;
+  cloud_.id = p;
+  cloud_.vp = glGetUniformLocation(p, "uVP");
+  cloud_.model = glGetUniformLocation(p, "uModel");
+  cloud_.sunDir = glGetUniformLocation(p, "uSunDir");
+  cloud_.color = glGetUniformLocation(p, "uColor");
+  cloud_.cover = glGetUniformLocation(p, "uCover");
+  cloud_.time = glGetUniformLocation(p, "uTime");
+
+  glGenVertexArrays(1, &starVao_);
+  glGenBuffers(1, &starVbo_);
+  glBindVertexArray(starVao_);
+  glBindBuffer(GL_ARRAY_BUFFER, starVbo_);
+  glBufferData(GL_ARRAY_BUFFER, 1024, nullptr, GL_DYNAMIC_DRAW);
+  glEnableVertexAttribArray(0);
+  glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 40, (const void*)0);
+  glEnableVertexAttribArray(1);
+  glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 40, (const void*)12);
+  glEnableVertexAttribArray(2);
+  glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, 40, (const void*)20);
+  glEnableVertexAttribArray(3);
+  glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, 40, (const void*)36);
+  glBindVertexArray(0);
+  starSeed_ = 0;
+  starCount_ = 0;
 
   for (int i = 0; i < MESH_COUNT; i++) {
     MeshData md;
@@ -429,8 +555,13 @@ void Renderer::shutdown() {
   if (emptyVao_) glDeleteVertexArrays(1, &emptyVao_);
   if (pointVao_) glDeleteVertexArrays(1, &pointVao_);
   if (pointVbo_) glDeleteBuffers(1, &pointVbo_);
+  if (starVao_) glDeleteVertexArrays(1, &starVao_);
+  if (starVbo_) glDeleteBuffers(1, &starVbo_);
+  starVao_ = starVbo_ = 0;
+  starSeed_ = 0;
+  starCount_ = 0;
   emptyVao_ = pointVao_ = pointVbo_ = 0;
-  GLuint progs[5] = {lit_.id, flat_.id, atmo_.id, sky_.id, point_.id};
+  GLuint progs[7] = {lit_.id, flat_.id, atmo_.id, sky_.id, point_.id, star_.id, cloud_.id};
   for (GLuint pr : progs)
     if (pr) glDeleteProgram(pr);
   lit_ = LitLoc();
@@ -438,6 +569,8 @@ void Renderer::shutdown() {
   atmo_ = AtmoLoc();
   sky_ = SkyLoc();
   point_ = PointLoc();
+  star_ = StarLoc();
+  cloud_ = CloudLoc();
   ready_ = false;
 }
 
@@ -463,7 +596,25 @@ void Renderer::setLitFrame(Game& g, const Mat4& vp) {
 
 // ------------------------------------------------------------------ passes
 
-void Renderer::drawSky(Game& g, float aspect) {
+void Renderer::buildStarBuffer(const Game& g) {
+  starSeed_ = g.sys.seed;
+  starCount_ = (int)g.neighbors.size();
+  static const float cx[6] = {-1, 1, 1, -1, 1, -1}, cy[6] = {-1, -1, 1, -1, 1, 1};
+  std::vector<float> d;
+  d.reserve((size_t)(starCount_ + 1) * 60);
+  for (const NeighborStar& n : g.neighbors)
+    for (int k = 0; k < 6; k++) {
+      d.push_back(n.dir.x); d.push_back(n.dir.y); d.push_back(n.dir.z);
+      d.push_back(cx[k]); d.push_back(cy[k]);
+      d.push_back(n.color.x); d.push_back(n.color.y); d.push_back(n.color.z); d.push_back(n.sizePx);
+      d.push_back(n.intensity);
+    }
+  d.resize(d.size() + 60, 0.0f);  // reserved quad for the local star glare
+  glBindBuffer(GL_ARRAY_BUFFER, starVbo_);
+  glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(d.size() * sizeof(float)), d.data(), GL_DYNAMIC_DRAW);
+}
+
+void Renderer::drawSky(Game& g, float aspect, int w, int h, const Mat4& skyVP) {
   glDisable(GL_DEPTH_TEST);
   glDepthMask(GL_FALSE);
   glDisable(GL_CULL_FACE);
@@ -483,8 +634,38 @@ void Renderer::drawSky(Game& g, float aspect) {
   glUniform3f(sky_.sunColor, g.sys.star.color.x, g.sys.star.color.y, g.sys.star.color.z);
   glUniform1f(sky_.sunAng, g.sunAngRadius);
   glUniform3f(sky_.nebula, g.sys.nebula.x, g.sys.nebula.y, g.sys.nebula.z);
+  glUniform1f(sky_.time, (float)std::fmod(g.time_, 3600.0));
   glBindVertexArray(emptyVao_);
   glDrawArrays(GL_TRIANGLES, 0, 3);
+
+  // Real neighbouring stars (warp destinations) and the local star glare as glowing sprites.
+  if (g.sys.seed != starSeed_) buildStarBuffer(g);
+  glEnable(GL_BLEND);
+  glBlendFunc(GL_ONE, GL_ONE);
+  glUseProgram(star_.id);
+  glUniformMatrix4fv(star_.vp, 1, GL_FALSE, skyVP.m);
+  glUniform2f(star_.screen, (float)w, (float)h);
+  glBindVertexArray(starVao_);
+  glBindBuffer(GL_ARRAY_BUFFER, starVbo_);
+  glUniform1f(star_.fade, saturate(1.0f - g.atmoCam * g.daylight * 1.2f));
+  glDrawArrays(GL_TRIANGLES, 0, starCount_ * 6);
+  {
+    static const float cx[6] = {-1, 1, 1, -1, 1, -1}, cy[6] = {-1, -1, 1, -1, 1, 1};
+    float sun[60];
+    float size = (float)h * 0.20f * (0.5f + 0.5f * (1.0f - g.atmoCam * g.daylight));
+    float inten = 0.9f;
+    for (int k = 0; k < 6; k++) {
+      float* v = sun + k * 10;
+      v[0] = g.sunDirCam.x; v[1] = g.sunDirCam.y; v[2] = g.sunDirCam.z;
+      v[3] = cx[k]; v[4] = cy[k];
+      v[5] = g.sys.star.color.x; v[6] = g.sys.star.color.y; v[7] = g.sys.star.color.z; v[8] = size;
+      v[9] = inten;
+    }
+    glBufferSubData(GL_ARRAY_BUFFER, (GLintptr)starCount_ * 60 * sizeof(float), sizeof(sun), sun);
+    glUniform1f(star_.fade, 1.0f);
+    glDrawArrays(GL_TRIANGLES, starCount_ * 6, 6);
+  }
+  glDisable(GL_BLEND);
   glEnable(GL_DEPTH_TEST);
   glDepthMask(GL_TRUE);
 }
@@ -559,6 +740,7 @@ void Renderer::drawEntities(Game& g, int i) {
 }
 
 void Renderer::drawShip(Game& g) {
+  if (g.mode == Mode::InShip && !g.thirdPerson) return;  // cockpit view: no hull in front of the camera
   float d = (float)length(g.sPos - g.camPos);
   if (d > 4000.0f) return;
   Quat q = normalize(g.sQuat * quatAxisAngle(Vec3(0, 0, -1), g.sBank));
@@ -567,6 +749,29 @@ void Renderer::drawShip(Game& g) {
   glUniform3f(lit_.sunDir, sd.x, sd.y, sd.z);
   Mat4 m = modelFromBasis(r, u, b, toF(g.sPos - g.camPos), 1.0f, 1.0f, 1.0f);
   drawMesh(prefab_[MESH_SHIP], m, Vec3(0.95f, 0.40f, 0.12f), g.sPulse ? 0.25f : 0.0f, 1.0f, 0.0f);
+}
+
+void Renderer::drawPlayer(Game& g) {
+  if (g.mode != Mode::OnFoot || !g.thirdPerson) return;
+  const Planet& P = g.sys.planets[(size_t)g.nearIdx];
+  Vec3 up = toF(normalize(g.pPos - P.center));
+  Vec3 fwd = g.pFwd - up * dot(g.pFwd, up);
+  fwd = normalize(fwd);
+  Vec3 right = normalize(cross(fwd, up));
+  Vec3 sd = toF(g.sunDirFor(g.nearIdx));
+  glUniform3f(lit_.sunDir, sd.x, sd.y, sd.z);
+  Vec3 base = toF(g.pPos - g.camPos);
+  const Vec3 accent(1.0f, 0.5f, 0.1f);
+  drawMesh(prefab_[MESH_PLAYER], modelFromBasis(right, up, -fwd, base, 1.0f, 1.0f, 1.0f), accent, 0.0f, 1.0f, 0.0f);
+  float swing = g.pGrounded ? std::sin(g.walkPhase) * 0.65f * saturate(g.pSpeedH / 5.0f) : 0.25f;
+  for (int s = -1; s <= 1; s += 2) {
+    float th = (float)s * swing;
+    float c = std::cos(th), sn = std::sin(th);
+    Vec3 upL = up * c - fwd * sn;
+    Vec3 fwdL = fwd * c + up * sn;
+    Vec3 hip = base + up * 0.78f + right * (0.14f * (float)s);
+    drawMesh(prefab_[MESH_PLAYER_LEG], modelFromBasis(right, upL, -fwdL, hip, 1.0f, 1.0f, 1.0f), accent, 0.0f, 1.0f, 0.0f);
+  }
 }
 
 void Renderer::drawTransparent(Game& g, const Mat4& vp, int, int h) {
@@ -588,6 +793,38 @@ void Renderer::drawTransparent(Game& g, const Mat4& vp, int, int h) {
     Mat4 m = modelFromBasis(kRight, kUpV, kBack, toF(rel), rad, rad, rad);
     drawMesh(prefab_[MESH_SPHERE], m, P.p.waterCol, lava ? 0.9f : 0.0f, lava ? 1.0f : 0.82f, lava ? 0.0f : 0.7f);
   }
+
+  // Cloud layers: cull back faces from outside the shell, front faces from inside it.
+  glUseProgram(cloud_.id);
+  glUniformMatrix4fv(cloud_.vp, 1, GL_FALSE, vp.m);
+  glUniform1f(cloud_.time, (float)std::fmod(g.time_, 3600.0));
+  for (size_t i = 0; i < g.sys.planets.size(); i++) {
+    const Planet& P = g.sys.planets[i];
+    if (P.p.atmoDensity < 0.3f || P.p.biome == Biome::Barren) continue;
+    Vec3d rel = P.center - g.camPos;
+    double dist = length(rel);
+    if (dist > (double)P.p.radius * 40.0) continue;
+    float rad = P.p.radius + P.p.amplitude * 1.6f + P.p.radius * 0.012f;
+    float cover = 0.52f;
+    Vec3 col = lerp(Vec3(0.96f, 0.97f, 0.98f), P.p.skyHorizon, 0.2f);
+    switch (P.p.biome) {
+      case Biome::Desert: cover = 0.62f; break;
+      case Biome::Toxic: cover = 0.42f; col = lerp(Vec3(0.8f, 0.85f, 0.5f), P.p.skyHorizon, 0.3f); break;
+      case Biome::Volcanic: cover = 0.46f; col = Vec3(0.28f, 0.24f, 0.24f); break;
+      case Biome::Exotic: cover = 0.50f; col = lerp(Vec3(1.0f, 0.9f, 1.0f), P.p.skyHorizon, 0.35f); break;
+      default: break;
+    }
+    Vec3 sd = toF(g.sunDirFor((int)i));
+    glUniform3f(cloud_.sunDir, sd.x, sd.y, sd.z);
+    glUniform3f(cloud_.color, col.x, col.y, col.z);
+    glUniform1f(cloud_.cover, cover);
+    Mat4 m = modelFromBasis(kRight, kUpV, kBack, toF(rel), rad, rad, rad);
+    glUniformMatrix4fv(cloud_.model, 1, GL_FALSE, m.m);
+    glCullFace(dist < (double)rad ? GL_FRONT : GL_BACK);
+    glBindVertexArray(prefab_[MESH_SPHERE].vao);
+    glDrawElements(GL_TRIANGLES, prefab_[MESH_SPHERE].count, GL_UNSIGNED_SHORT, nullptr);
+  }
+  glCullFace(GL_BACK);
 
   // Atmosphere glow shells.
   glBlendFunc(GL_SRC_ALPHA, GL_ONE);
@@ -663,6 +900,19 @@ void Renderer::drawTransparent(Game& g, const Mat4& vp, int, int h) {
       drawFlat(MESH_CYLINDER, m2, Vec3(0.2f, 0.7f, 1.0f), 0.25f * flick, 0.0f);
     }
   }
+  if (g.mode == Mode::OnFoot && g.thirdPerson && g.pJetting) {
+    const Planet& P = g.sys.planets[(size_t)g.nearIdx];
+    Vec3 up = toF(normalize(g.pPos - P.center));
+    Vec3 fwd = normalize(g.pFwd - up * dot(g.pFwd, up));
+    Vec3 right = normalize(cross(fwd, up));
+    Vec3 base = toF(g.pPos - g.camPos);
+    float flick = 0.8f + 0.2f * std::sin((float)g.time_ * 55.0f);
+    for (int s = -1; s <= 1; s += 2) {
+      Vec3 start = base + up * 0.7f - fwd * 0.3f + right * (0.12f * (float)s);
+      drawFlat(MESH_CYLINDER, modelFromBasis(right, -up, fwd, start, 0.09f, 1.3f * flick, 0.09f), Vec3(1.0f, 0.55f, 0.2f), 0.85f, 1.0f);
+      drawFlat(MESH_CYLINDER, modelFromBasis(right, -up, fwd, start, 0.05f, 0.8f * flick, 0.05f), Vec3(1.0f, 0.9f, 0.6f), 0.9f, 1.0f);
+    }
+  }
   glEnable(GL_CULL_FACE);
 
   // Particles.
@@ -700,7 +950,8 @@ void Renderer::render(Game& g, int w, int h) {
   Mat4 proj = perspective(g.fov, aspect, g.nearP, g.farP);
   Mat4 vp = mul(proj, view);
 
-  drawSky(g, aspect);
+  Mat4 skyVP = mul(perspective(g.fov, aspect, 0.1f, 1000.0f), view);
+  drawSky(g, aspect, w, h, skyVP);
 
   glEnable(GL_DEPTH_TEST);
   glDepthFunc(GL_LEQUAL);
@@ -711,6 +962,7 @@ void Renderer::render(Game& g, int w, int h) {
   for (size_t i = 0; i < g.sys.planets.size(); i++) drawPlanet(g, (int)i);
   for (size_t i = 0; i < g.sys.planets.size(); i++) drawEntities(g, (int)i);
   drawShip(g);
+  drawPlayer(g);
   drawTransparent(g, vp, w, h);
   glBindVertexArray(0);
 }

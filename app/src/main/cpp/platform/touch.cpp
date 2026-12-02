@@ -23,6 +23,8 @@ void TouchController::layout() {
   btn[BTN_E].x = W - 355.0f * ui; btn[BTN_E].y = H - 150.0f * ui; btn[BTN_E].r = 38.0f * ui;
   btn[BTN_INV].x = W - 52.0f * ui; btn[BTN_INV].y = 52.0f * ui;   btn[BTN_INV].r = 32.0f * ui;
   btn[BTN_INV].label = "INV";
+  btn[BTN_CAM].x = W - 134.0f * ui; btn[BTN_CAM].y = 52.0f * ui;  btn[BTN_CAM].r = 30.0f * ui;
+  btn[BTN_CAM].label = "CAM";
 }
 
 void TouchController::setContext(bool inShip, bool landed, bool landing, bool invOpen) {
@@ -161,6 +163,7 @@ void TouchController::fill(InputState& out) {
     else out.warpPressed = true;
   }
   if (btn[BTN_INV].pressedEdge) out.invPressed = true;
+  if (btn[BTN_CAM].pressedEdge) out.camPressed = true;
   for (int i = 0; i < BTN_COUNT; i++) btn[i].pressedEdge = false;
   if (tapped_) {
     out.tapped = true;

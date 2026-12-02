@@ -229,27 +229,48 @@ Planet makePlanet(Rng& r, uint64_t seed, bool moon, const std::string& name) {
   return pl;
 }
 
+uint64_t systemSeedOf(uint64_t universeSeed, int gx, int gy, int gz) {
+  return hashCombine(hashCombine(hashCombine(universeSeed, (uint64_t)((int64_t)gx + 1000003)),
+                                 (uint64_t)((int64_t)gy + 7919)),
+                     (uint64_t)((int64_t)gz + 104729));
+}
+
+// Rolls the system name and star class. Shared by generateSystem() and peekStar()
+// so a star seen from afar is exactly the star you arrive at.
+void rollNameAndStar(Rng& r, std::string& name, Star& star) {
+  name = makeName(r, 2, 3);
+  float v = r.next();
+  if (v < 0.45f) {
+    star.cls = "Yellow (G)"; star.color = Vec3(1.0f, 0.93f, 0.72f); star.radius = r.range(10000.0f, 14000.0f);
+  } else if (v < 0.70f) {
+    star.cls = "Red (M)"; star.color = Vec3(1.0f, 0.60f, 0.40f); star.radius = r.range(7000.0f, 10000.0f);
+  } else if (v < 0.85f) {
+    star.cls = "White (F)"; star.color = Vec3(1.0f, 0.98f, 0.95f); star.radius = r.range(11000.0f, 15000.0f);
+  } else {
+    star.cls = "Blue (B)"; star.color = Vec3(0.72f, 0.82f, 1.0f); star.radius = r.range(14000.0f, 18000.0f);
+  }
+}
+
 }  // namespace
+
+StarPeek peekStar(uint64_t universeSeed, int gx, int gy, int gz) {
+  Rng r(systemSeedOf(universeSeed, gx, gy, gz));
+  StarPeek sp;
+  rollNameAndStar(r, sp.name, sp.star);
+  return sp;
+}
+
+Vec3 galaxyCellOffset(uint64_t universeSeed, int gx, int gy, int gz) {
+  Rng r(hashCombine(systemSeedOf(universeSeed, gx, gy, gz), 0xA11CE5ull));
+  return Vec3(r.next(), r.next(), r.next());
+}
 
 StarSystem generateSystem(uint64_t universeSeed, int gx, int gy, int gz) {
   StarSystem s;
   s.gx = gx; s.gy = gy; s.gz = gz;
-  s.seed = hashCombine(hashCombine(hashCombine(universeSeed, (uint64_t)((int64_t)gx + 1000003)),
-                                   (uint64_t)((int64_t)gy + 7919)),
-                       (uint64_t)((int64_t)gz + 104729));
+  s.seed = systemSeedOf(universeSeed, gx, gy, gz);
   Rng r(s.seed);
-  s.name = makeName(r, 2, 3);
-
-  float v = r.next();
-  if (v < 0.45f) {
-    s.star.cls = "Yellow (G)"; s.star.color = Vec3(1.0f, 0.93f, 0.72f); s.star.radius = r.range(10000.0f, 14000.0f);
-  } else if (v < 0.70f) {
-    s.star.cls = "Red (M)"; s.star.color = Vec3(1.0f, 0.60f, 0.40f); s.star.radius = r.range(7000.0f, 10000.0f);
-  } else if (v < 0.85f) {
-    s.star.cls = "White (F)"; s.star.color = Vec3(1.0f, 0.98f, 0.95f); s.star.radius = r.range(11000.0f, 15000.0f);
-  } else {
-    s.star.cls = "Blue (B)"; s.star.color = Vec3(0.72f, 0.82f, 1.0f); s.star.radius = r.range(14000.0f, 18000.0f);
-  }
+  rollNameAndStar(r, s.name, s.star);
   s.nebula = jit(r, Vec3(0.35f, 0.25f, 0.55f), 0.30f);
 
   int planetCount = 3 + (int)(r.next() * 4.0f);

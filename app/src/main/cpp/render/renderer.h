@@ -41,7 +41,15 @@ class Renderer : public MeshUploader {
   struct SkyLoc {
     GLuint id = 0;
     GLint right = -1, up = -1, fwd = -1, tanX = -1, tanY = -1, planetUp = -1, sunDir = -1, atmo = -1, day = -1;
-    GLint horizon = -1, zenith = -1, sunset = -1, sunColor = -1, sunAng = -1, nebula = -1, warp = -1;
+    GLint horizon = -1, zenith = -1, sunset = -1, sunColor = -1, sunAng = -1, nebula = -1, warp = -1, time = -1;
+  };
+  struct StarLoc {
+    GLuint id = 0;
+    GLint vp = -1, screen = -1, fade = -1;
+  };
+  struct CloudLoc {
+    GLuint id = 0;
+    GLint vp = -1, model = -1, sunDir = -1, color = -1, cover = -1, time = -1;
   };
   struct PointLoc {
     GLuint id = 0;
@@ -52,7 +60,9 @@ class Renderer : public MeshUploader {
   void destroyMesh(GpuMesh& m);
   GLuint buildProgram(const char* vs, const char* fs);
   void drawMesh(const GpuMesh& m, const Mat4& model, const Vec3& tint, float emissive, float alpha, float spec);
-  void drawSky(Game& g, float aspect);
+  void drawSky(Game& g, float aspect, int w, int h, const Mat4& skyVP);
+  void buildStarBuffer(const Game& g);
+  void drawPlayer(Game& g);
   void drawPlanet(Game& g, int i);
   void drawEntities(Game& g, int i);
   void drawShip(Game& g);
@@ -64,6 +74,11 @@ class Renderer : public MeshUploader {
   AtmoLoc atmo_;
   SkyLoc sky_;
   PointLoc point_;
+  StarLoc star_;
+  CloudLoc cloud_;
+  GLuint starVao_ = 0, starVbo_ = 0;
+  int starCount_ = 0;
+  uint64_t starSeed_ = 0;
   GpuMesh prefab_[MESH_COUNT];
   std::vector<GpuMesh> patches_;
   std::vector<size_t> freePatchSlots_;

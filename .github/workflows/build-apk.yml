@@ -78,13 +78,18 @@ jobs:
           cache-read-only: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master' }}
 
       - name: Build debug APK
+        shell: bash
         run: |
-          # Retry the whole build: dependency servers occasionally rate-limit CI runners (HTTP 429).
+          # Retry only for network problems (e.g. HTTP 429 from dependency servers); compile errors are deterministic.
           for attempt in 1 2 3; do
-            if gradle assembleDebug --no-daemon --stacktrace; then exit 0; fi
-            echo "Build attempt $attempt failed; retrying in $((attempt * 30))s..."
+            gradle assembleDebug --no-daemon --stacktrace 2>&1 | tee build.log
+            if [ "${PIPESTATUS[0]}" -eq 0 ]; then exit 0; fi
+            if ! grep -qE "429|Could not GET|Could not resolve|timed out|Connection reset" build.log; then break; fi
+            echo "Network problem detected; retrying in $((attempt * 30))s..."
             sleep $((attempt * 30))
           done
+          echo "=================== NATIVE COMPILER ERRORS ==================="
+          grep -nE "error:|undefined reference|FAILED:|fatal error" build.log | head -60 || true
           exit 1
 
       - name: Upload APK

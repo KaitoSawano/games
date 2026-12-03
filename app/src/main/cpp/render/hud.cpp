@@ -321,7 +321,7 @@ void Hud::render(Game& g, TouchController& tc, int w, int h, float ui) {
     char b1[64], b2[64];
     if (warp) {
       double cm = g.speedInC();
-      std::snprintf(b1, sizeof(b1), g.jumpKind == JUMP_GALAXY ? "INTERGALACTIC" : "LIGHT DRIVE");
+      std::snprintf(b1, sizeof(b1), "%s", g.jumpKind == JUMP_GALAXY ? "INTERGALACTIC" : "LIGHT DRIVE");
       if (cm >= 1.0e6) std::snprintf(b2, sizeof(b2), "%.2E X C", cm);
       else std::snprintf(b2, sizeof(b2), "%.0f X C", cm);
     } else {

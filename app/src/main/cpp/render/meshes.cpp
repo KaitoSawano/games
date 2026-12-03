@@ -98,6 +98,50 @@ class Builder {
     }
   }
 
+  // Smooth-shaded ellipsoid (used for the astronaut's rounded suit parts).
+  void smoothEllipsoid(const Vec3& c, const Vec3& r, int lon, int lat, const Vec3& col) {
+    uint16_t base = (uint16_t)d_.verts.size();
+    for (int j = 0; j <= lat; j++) {
+      float t = kPi * (float)j / (float)lat;
+      for (int i = 0; i <= lon; i++) {
+        float f = 2.0f * kPi * (float)i / (float)lon;
+        Vec3 d(std::sin(t) * std::cos(f), std::cos(t), std::sin(t) * std::sin(f));
+        Vec3 p(c.x + d.x * r.x, c.y + d.y * r.y, c.z + d.z * r.z);
+        Vec3 n = normalize(Vec3(d.x / r.x, d.y / r.y, d.z / r.z));
+        push(p, n, col);
+      }
+    }
+    for (int j = 0; j < lat; j++)
+      for (int i = 0; i < lon; i++) {
+        uint16_t a = (uint16_t)(base + j * (lon + 1) + i), b = (uint16_t)(a + 1);
+        uint16_t c0 = (uint16_t)(a + lon + 1), d0 = (uint16_t)(c0 + 1);
+        smoothTri(a, b, c0);
+        smoothTri(b, d0, c0);
+      }
+  }
+
+  // Smooth-shaded open tube/cone between two points (limbs, tanks).
+  void smoothCone(const Vec3& a, const Vec3& b, float ra, float rb, int seg, const Vec3& col) {
+    Vec3 axis = b - a;
+    float len = length(axis);
+    if (len < 1e-6f) return;
+    Vec3 ax = axis / len, t1, t2;
+    tangentBasis(ax, t1, t2);
+    uint16_t base = (uint16_t)d_.verts.size();
+    for (int ring = 0; ring < 2; ring++)
+      for (int i = 0; i <= seg; i++) {
+        float f = 2.0f * kPi * (float)i / (float)seg;
+        Vec3 dir = t1 * std::cos(f) + t2 * std::sin(f);
+        push((ring == 0 ? a : b) + dir * (ring == 0 ? ra : rb), dir, col);
+      }
+    for (int i = 0; i < seg; i++) {
+      uint16_t a0 = (uint16_t)(base + i), a1 = (uint16_t)(a0 + 1);
+      uint16_t b0 = (uint16_t)(a0 + seg + 1), b1 = (uint16_t)(b0 + 1);
+      smoothTri(a0, a1, b1);
+      smoothTri(a0, b1, b0);
+    }
+  }
+
   // Smooth unit cube-sphere (shared by planets, oceans, atmosphere shells).
   void smoothSphere(int seg, const Vec3& col) {
     for (int face = 0; face < 6; face++) {
@@ -128,6 +172,16 @@ class Builder {
     v.nx = n.x; v.ny = n.y; v.nz = n.z;
     v.r = c.x; v.g = c.y; v.b = c.z;
     d_.verts.push_back(v);
+  }
+  // Adds a triangle between existing smooth vertices, winding it to face along the vertex normals.
+  void smoothTri(uint16_t a, uint16_t b, uint16_t c) {
+    const Vertex &va = d_.verts[a], &vb = d_.verts[b], &vc = d_.verts[c];
+    Vec3 pa(va.px, va.py, va.pz), pb(vb.px, vb.py, vb.pz), pc(vc.px, vc.py, vc.pz);
+    Vec3 n = cross(pb - pa, pc - pa);
+    if (length(n) < 1e-12f) return;
+    Vec3 avg(va.nx + vb.nx + vc.nx, va.ny + vb.ny + vc.ny, va.nz + vb.nz + vc.nz);
+    if (dot(n, avg) >= 0.0f) addIdx(a, b, c);
+    else addIdx(a, c, b);
   }
   void addIdx(uint16_t a, uint16_t b, uint16_t c) {
     d_.indices.push_back(a);
@@ -265,24 +319,48 @@ void buildPrefabMesh(int id, MeshData& out) {
       b.box(Vec3(0, 1.1f, 2.4f), Vec3(0.07f, 0.6f, 0.6f), T(0.9f, 0.9f, 0.9f));
       break;
     }
-    case MESH_PLAYER:
-      // Astronaut (feet at the origin, facing -Z). Legs are a separate mesh so they can swing.
-      b.box(Vec3(0, 1.1f, 0), Vec3(0.28f, 0.35f, 0.17f), Vec3(0.86f, 0.87f, 0.91f));
-      b.box(Vec3(0, 0.74f, 0), Vec3(0.25f, 0.10f, 0.15f), Vec3(0.60f, 0.62f, 0.68f));
-      b.sphere(Vec3(0, 1.62f, 0), Vec3(0.21f, 0.23f, 0.22f), 8, 6, Vec3(0.88f, 0.90f, 0.94f));
-      b.sphere(Vec3(0, 1.62f, -0.10f), Vec3(0.17f, 0.14f, 0.13f), 8, 5, Vec3(0.4f, 1.4f, 1.8f));
-      b.box(Vec3(0, 1.15f, 0.27f), Vec3(0.22f, 0.33f, 0.10f), T(1.0f, 1.0f, 1.0f));
-      b.cone(Vec3(-0.12f, 0.82f, 0.30f), Vec3(-0.12f, 0.66f, 0.30f), 0.05f, 0.08f, 6, Vec3(0.25f, 0.25f, 0.28f));
-      b.cone(Vec3(0.12f, 0.82f, 0.30f), Vec3(0.12f, 0.66f, 0.30f), 0.05f, 0.08f, 6, Vec3(0.25f, 0.25f, 0.28f));
-      b.box(Vec3(-0.37f, 1.08f, -0.04f), Vec3(0.08f, 0.28f, 0.08f), Vec3(0.80f, 0.82f, 0.86f));
-      b.box(Vec3(0.37f, 1.08f, -0.04f), Vec3(0.08f, 0.28f, 0.08f), Vec3(0.80f, 0.82f, 0.86f));
-      b.box(Vec3(0, 1.25f, -0.175f), Vec3(0.12f, 0.08f, 0.01f), T(1.0f, 1.0f, 1.0f));
+    case MESH_PLAYER: {
+      // Astronaut body (feet at the origin, facing -Z, hip pivot at y = 0.90). Limbs are separate meshes.
+      const Vec3 suit(0.88f, 0.89f, 0.93f), grey(0.55f, 0.57f, 0.62f), dark(0.17f, 0.18f, 0.21f);
+      b.smoothEllipsoid(Vec3(0, 0.92f, 0), Vec3(0.25f, 0.14f, 0.17f), 14, 8, suit);
+      b.smoothEllipsoid(Vec3(0, 0.99f, 0), Vec3(0.265f, 0.05f, 0.185f), 14, 6, T(1.0f, 1.0f, 1.0f));
+      b.smoothEllipsoid(Vec3(0, 1.33f, 0), Vec3(0.30f, 0.36f, 0.20f), 16, 12, suit);
+      b.box(Vec3(0, 1.34f, -0.195f), Vec3(0.13f, 0.09f, 0.012f), dark);
+      b.box(Vec3(-0.07f, 1.36f, -0.208f), Vec3(0.02f, 0.02f, 0.006f), Vec3(2.0f, 0.4f, 0.3f));
+      b.box(Vec3(0.0f, 1.36f, -0.208f), Vec3(0.02f, 0.02f, 0.006f), Vec3(0.4f, 2.0f, 0.5f));
+      b.box(Vec3(0.07f, 1.36f, -0.208f), Vec3(0.02f, 0.02f, 0.006f), Vec3(0.4f, 0.9f, 2.0f));
+      b.smoothCone(Vec3(0, 1.62f, 0), Vec3(0, 1.72f, 0), 0.14f, 0.14f, 12, grey);
+      b.smoothEllipsoid(Vec3(0, 1.68f, 0), Vec3(0.19f, 0.045f, 0.19f), 14, 6, grey);
+      b.smoothEllipsoid(Vec3(0, 1.84f, 0), Vec3(0.25f, 0.26f, 0.26f), 16, 12, suit);
+      b.smoothEllipsoid(Vec3(0, 1.84f, -0.095f), Vec3(0.19f, 0.165f, 0.17f), 14, 10, Vec3(1.15f, 0.85f, 0.35f));
+      b.smoothEllipsoid(Vec3(0, 1.35f, 0.26f), Vec3(0.23f, 0.33f, 0.12f), 14, 10, Vec3(0.75f, 0.77f, 0.82f));
+      for (int sx = -1; sx <= 1; sx += 2) {
+        float x = 0.11f * (float)sx;
+        b.smoothCone(Vec3(x, 0.98f, 0.34f), Vec3(x, 1.68f, 0.34f), 0.075f, 0.075f, 10, T(1.0f, 1.0f, 1.0f));
+        b.smoothEllipsoid(Vec3(x, 1.68f, 0.34f), Vec3(0.075f, 0.05f, 0.075f), 10, 5, T(1.0f, 1.0f, 1.0f));
+        b.smoothCone(Vec3(x, 0.98f, 0.34f), Vec3(x, 0.90f, 0.34f), 0.05f, 0.075f, 8, dark);
+        b.smoothEllipsoid(Vec3(0.36f * (float)sx, 1.52f, 0), Vec3(0.12f, 0.11f, 0.12f), 10, 8, suit);
+      }
       break;
-    case MESH_PLAYER_LEG:
-      // Single leg hanging down from a hip pivot at the origin.
-      b.box(Vec3(0, -0.38f, 0), Vec3(0.10f, 0.38f, 0.11f), Vec3(0.70f, 0.72f, 0.78f));
-      b.box(Vec3(0, -0.78f, -0.05f), Vec3(0.11f, 0.06f, 0.16f), Vec3(0.18f, 0.18f, 0.20f));
+    }
+    case MESH_PLAYER_ARM: {
+      // One arm hanging down from the shoulder pivot at the origin.
+      const Vec3 suit(0.88f, 0.89f, 0.93f), grey(0.55f, 0.57f, 0.62f);
+      b.smoothCone(Vec3(0, -0.02f, 0), Vec3(0, -0.30f, 0), 0.08f, 0.07f, 10, suit);
+      b.smoothEllipsoid(Vec3(0, -0.31f, 0), Vec3(0.075f, 0.075f, 0.075f), 10, 6, grey);
+      b.smoothCone(Vec3(0, -0.31f, 0), Vec3(0, -0.55f, 0), 0.07f, 0.065f, 10, suit);
+      b.smoothEllipsoid(Vec3(0, -0.61f, 0), Vec3(0.08f, 0.09f, 0.085f), 10, 8, Vec3(0.25f, 0.26f, 0.30f));
       break;
+    }
+    case MESH_PLAYER_LEG: {
+      // One leg hanging down from the hip pivot at the origin.
+      const Vec3 suit(0.88f, 0.89f, 0.93f), grey(0.55f, 0.57f, 0.62f);
+      b.smoothCone(Vec3(0, -0.02f, 0), Vec3(0, -0.44f, 0), 0.115f, 0.095f, 10, suit);
+      b.smoothEllipsoid(Vec3(0, -0.45f, 0), Vec3(0.10f, 0.10f, 0.10f), 10, 6, grey);
+      b.smoothCone(Vec3(0, -0.45f, 0), Vec3(0, -0.80f, 0), 0.095f, 0.085f, 10, suit);
+      b.smoothEllipsoid(Vec3(0, -0.85f, -0.04f), Vec3(0.105f, 0.07f, 0.17f), 12, 8, Vec3(0.17f, 0.18f, 0.21f));
+      break;
+    }
     case MESH_CUBE: b.box(O, Vec3(0.5f, 0.5f, 0.5f), Vec3(-1, -1, -1)); break;
     case MESH_CYLINDER: b.cone(O, Vec3(0, 1, 0), 1.0f, 1.0f, 12, Vec3(-1, -1, -1)); break;
     case MESH_SPHERE: b.smoothSphere(32, Vec3(-1, -1, -1)); break;

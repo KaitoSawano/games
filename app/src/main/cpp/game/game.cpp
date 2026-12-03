@@ -8,8 +8,10 @@ namespace sg {
 
 namespace {
 const Vec3 kWorldY(0.0f, 1.0f, 0.0f);
-
+const double kTimeScales[4] = {1.0, 60.0, 600.0, 3600.0};
 }  // namespace
+
+double Game::timeScaleOf(int idx) { return kTimeScales[idx & 3]; }
 
 Game::Game(MeshUploader* uploader) : uploader_(uploader) {}
 Game::~Game() { rt.clear(); }
@@ -25,6 +27,7 @@ void Game::releaseGpu() {
 void Game::addToast(const std::string& s) {
   toasts.push_back(Toast{s, 4.5f});
   if (toasts.size() > 5) toasts.pop_front();
+  pushSound(SND_NOTIFY);
 }
 
 // ------------------------------------------------------------------ inventory
@@ -99,15 +102,27 @@ void Game::useInventorySlot(int slot) {
   }
 }
 
-// ------------------------------------------------------------------ planets
+// ------------------------------------------------------------------ planet frames
 
-double Game::surfaceRadius(int pi, const Vec3d& dir, bool* underwater) const {
+Vec3d Game::toWorld(int pi, const Vec3d& local) const {
+  return sys.planets[(size_t)pi].center + rotate(rotQ[(size_t)pi], local);
+}
+
+Vec3d Game::toLocal(int pi, const Vec3d& world) const {
+  return rotate(conj(rotQ[(size_t)pi]), world - sys.planets[(size_t)pi].center);
+}
+
+double Game::surfaceRadiusLocal(int pi, const Vec3d& localDir, bool* underwater) const {
   const PlanetParams& p = sys.planets[(size_t)pi].p;
-  float h = terrainHeight(p, dir);
+  float h = terrainHeight(p, localDir);
   bool w = p.hasWater && h < p.waterLevel - 0.4f;
   if (p.hasWater && h < p.waterLevel) h = p.waterLevel;
   if (underwater) *underwater = w;
   return (double)p.radius + (double)h;
+}
+
+double Game::surfaceRadius(int pi, const Vec3d& worldDir, bool* underwater) const {
+  return surfaceRadiusLocal(pi, rotate(conj(rotQ[(size_t)pi]), worldDir), underwater);
 }
 
 double Game::altitudeAt(int pi, const Vec3d& wp, bool exact) const {
@@ -127,30 +142,161 @@ float Game::atmoFactor(int pi, double alt) const {
   return p.atmoDensity * std::pow(t, 1.3f);
 }
 
+void Game::updatePlanets(float dt) {
+  universeTime += (double)dt * timeScaleOf(timeScaleIdx);
+  for (size_t i = 0; i < sys.planets.size(); i++) {
+    Vec3d nc = planetCenterAt(sys, (int)i, universeTime);
+    centerDelta[i] = nc - sys.planets[i].center;
+    sys.planets[i].center = nc;
+    Quat nq = planetRotationAt(sys.planets[i], universeTime);
+    rotDelta[i] = normalize(nq * conj(rotQ[i]));
+    rotQ[i] = nq;
+  }
+}
+
 void Game::loadSystem(int x, int y, int z) {
   rt.clear();
   gx = x; gy = y; gz = z;
-  sys = generateSystem(universeSeed, x, y, z);
-  for (size_t i = 0; i < sys.planets.size(); i++) rt.push_back(std::unique_ptr<PlanetRuntime>(new PlanetRuntime()));
+  galaxySeed = galaxySeedOf(universeSeed, galX, galY, galZ);
+  galaxy = galaxyInfoOf(galaxySeed);
+  sys = generateSystem(galaxySeed, x, y, z);
+  sys.nebula = clamp01(lerp(sys.nebula, galaxy.tint * 0.9f, 0.45f));
+  const size_t n = sys.planets.size();
+  for (size_t i = 0; i < n; i++) rt.push_back(std::unique_ptr<PlanetRuntime>(new PlanetRuntime()));
+  rotQ.assign(n, Quat());
+  rotDelta.assign(n, Quat());
+  centerDelta.assign(n, Vec3d());
+  for (size_t i = 0; i < n; i++) {
+    sys.planets[i].center = planetCenterAt(sys, (int)i, universeTime);
+    rotQ[i] = planetRotationAt(sys.planets[i], universeTime);
+  }
   scanned.clear();
   particles.clear();
   nearIdx = 0;
+  pPlanet = 0;
+  sPlanet = 0;
+  cruiseSky = false;
+  starFade = 1.0f;
   buildNeighbors();
-  warpTargetValid = false;
-  warpTargetIdx = -1;
+  buildGalaxies();
+  warpTargetValid = galaxyTargetValid = false;
+  warpTargetIdx = galaxyTargetIdx = -1;
 }
 
-void Game::newGame(uint64_t seed) {
+// ------------------------------------------------------------------ galaxy catalogues
+
+namespace {
+void starShade(float lum, float dist, float& intensity, float& size) {
+  float I = lum * 16.0f / (dist * dist);
+  intensity = clampf(0.25f + 0.75f * std::sqrt(I), 0.2f, 1.6f);
+  size = 12.0f + 80.0f * clampf(I, 0.0f, 1.5f);
+}
+}  // namespace
+
+void Game::buildNeighbors() {
+  neighbors.clear();
+  const Vec3 me = galaxyCellOffset(galaxySeed, gx, gy, gz);
+  for (int dz = -5; dz <= 5; dz++)
+    for (int dy = -5; dy <= 5; dy++)
+      for (int dx = -5; dx <= 5; dx++) {
+        if (dx == 0 && dy == 0 && dz == 0) continue;
+        int x = gx + dx, y = gy + dy, z = gz + dz;
+        Vec3 off = galaxyCellOffset(galaxySeed, x, y, z);
+        Vec3 rel = (Vec3((float)dx, (float)dy, (float)dz) + (off - me)) * kCellLy;
+        float dist = length(rel);
+        if (dist < 0.5f) continue;
+        StarPeek sp = peekStar(galaxySeed, x, y, z);
+        NeighborStar n;
+        n.gx = x; n.gy = y; n.gz = z;
+        n.pos = rel;
+        n.dir = rel / dist;
+        n.distLy = dist;
+        n.color = sp.star.color;
+        switch (sp.star.cls[0]) {
+          case 'B': n.lum = 6.0f; break;
+          case 'W': n.lum = 2.2f; break;
+          case 'R': n.lum = 0.35f; break;
+          default: n.lum = 1.0f; break;
+        }
+        starShade(n.lum, dist, n.intensity, n.sizePx);
+        n.name = sp.name;
+        neighbors.push_back(n);
+      }
+  homeDir = Vec3(0, 1, 0);
+  homeDistLy = 0.0f;
+  skyVersion++;
+}
+
+void Game::buildGalaxies() {
+  galaxies.clear();
+  uint64_t homeSeed = galaxySeedOf(universeSeed, galX, galY, galZ);
+  const Vec3 homeOff = galaxyCellOffset(homeSeed, 0, 0, 0);
+  for (int dz = -3; dz <= 3; dz++)
+    for (int dy = -3; dy <= 3; dy++)
+      for (int dx = -3; dx <= 3; dx++) {
+        if (dx == 0 && dy == 0 && dz == 0) continue;
+        GalaxyView g;
+        g.gx = galX + dx; g.gy = galY + dy; g.gz = galZ + dz;
+        uint64_t gs = galaxySeedOf(universeSeed, g.gx, g.gy, g.gz);
+        g.info = galaxyInfoOf(gs);
+        Vec3 off = galaxyCellOffset(gs, 0, 0, 0);
+        Vec3 rel = (Vec3((float)dx, (float)dy, (float)dz) + (off - homeOff)) * kGalaxyGridMly;
+        float dist = length(rel);
+        if (dist < 0.3f) continue;
+        g.pos = rel;
+        g.dir = rel / dist;
+        g.distMly = dist;
+        g.color = g.info.tint;
+        g.param = (float)(int)g.info.type + 0.05f + 0.9f * u01(gs >> 7);
+        g.sizePx = clampf(300.0f / dist, 24.0f, 260.0f);
+        g.intensity = clampf(2.2f / (dist + 0.5f), 0.15f, 1.3f);
+        galaxies.push_back(g);
+      }
+  skyVersion++;
+}
+
+void Game::updateStarView(const Vec3& view) {
+  for (NeighborStar& n : neighbors) {
+    Vec3 d = n.pos - view;
+    float dist = std::max(length(d), 0.02f);
+    n.dir = d / dist;
+    n.distLy = dist;
+    starShade(n.lum, dist, n.intensity, n.sizePx);
+  }
+  homeDistLy = length(view);
+  homeDir = homeDistLy > 1e-4f ? normalize(-view) : Vec3(0, 1, 0);
+  skyVersion++;
+}
+
+void Game::updateGalaxyView(const Vec3& view) {
+  for (GalaxyView& g : galaxies) {
+    Vec3 d = g.pos - view;
+    float dist = std::max(length(d), 0.05f);
+    g.dir = d / dist;
+    g.distMly = dist;
+    g.sizePx = clampf(300.0f / dist, 24.0f, 260.0f);
+    g.intensity = clampf(2.2f / (dist + 0.5f), 0.15f, 1.3f);
+  }
+  skyVersion++;
+}
+
+// ------------------------------------------------------------------ starting a game
+
+void Game::newGame(uint64_t seed, double epochSeconds) {
   universeSeed = seed;
-  jumpCount = 0;
-  // Look through the first few systems of the galaxy for one with a habitable start planet.
+  universeTime = epochSeconds;
+  timeScaleIdx = 0;
+  galX = galY = galZ = 0;
+  jumpCount = galaxyJumps = 0;
+  jumpKind = JUMP_NONE;
+
   int start = -1;
   for (int n = 0; n < 48 && start < 0; n++) {
     loadSystem(n % 4, (n / 4) % 4, (n / 16) % 3);
     for (size_t i = 0; i < sys.planets.size(); i++) {
       const PlanetParams& p = sys.planets[i].p;
-      if (!sys.planets[i].isMoon && p.hazard == Hazard::None && p.hasLife && p.atmoDensity > 0.5f &&
-          (p.biome == Biome::Lush || p.biome == Biome::Exotic || p.biome == Biome::Desert)) {
+      if (!sys.planets[i].isMoon && !sys.planets[i].isAsteroid && p.hazard == Hazard::None && p.hasLife &&
+          p.atmoDensity > 0.5f && (p.biome == Biome::Lush || p.biome == Biome::Exotic || p.biome == Biome::Desert)) {
         start = (int)i;
         break;
       }
@@ -161,9 +307,10 @@ void Game::newGame(uint64_t seed) {
   for (InvSlot& s : slots) s = InvSlot();
   units = 100;
   addItem(RES_CARBON, 20);
-  addItem(RES_SODIUM, 10);
+  addItem(RES_SODIUM, 40);
   addItem(RES_OXYGEN, 10);
   toasts.clear();
+  soundEvents.clear();
   discovered.clear();
   introTimer = 0.0f;
   mode = Mode::OnFoot;
@@ -183,10 +330,8 @@ void Game::newGame(uint64_t seed) {
   addToast("Welcome, Starfarer. Scan the area, mine resources and find your way to the stars.");
 }
 
-void Game::placeShipLanded(int idx, const Vec3d& dir, const Vec3& heading) {
-  const Planet& P = sys.planets[(size_t)idx];
-  double gr = surfaceRadius(idx, dir);
-  sPos = P.center + dir * (gr + (double)kShipGear);
+void Game::placeShipLandedLocal(int idx, const Vec3d& dir, const Vec3& heading) {
+  double gr = surfaceRadiusLocal(idx, dir);
   Vec3 up = toF(dir);
   Vec3 fwd = heading - up * dot(heading, up);
   if (length(fwd) < 1e-3f) {
@@ -196,47 +341,67 @@ void Game::placeShipLanded(int idx, const Vec3d& dir, const Vec3& heading) {
   }
   fwd = normalize(fwd);
   Vec3 right = normalize(cross(fwd, up));
-  sQuat = quatFromBasis(right, up, -fwd);
-  sVel = Vec3();
+  sPlanet = idx;
+  sLocal = dir * (gr + (double)kShipGear);
+  sQuatLocal = quatFromBasis(right, up, -fwd);
   sLanded = true;
   sLanding = false;
   sPulse = false;
+  sVel = Vec3();
+  sPos = toWorld(idx, sLocal);
+  sQuat = normalize(rotQ[(size_t)idx] * sQuatLocal);
+}
+
+void Game::syncPlayerWorld() {
+  pPos = toWorld(pPlanet, pLocal);
+  pFwd = vecToWorld(pPlanet, pFwdL);
+  pVel = vecToWorld(pPlanet, pVelL);
 }
 
 void Game::placePlayerBesideShip() {
-  const Planet& P = sys.planets[(size_t)nearIdx];
-  Vec3 right = rotate(sQuat, Vec3(1, 0, 0));
-  Vec3 sf = rotate(sQuat, Vec3(0, 0, -1));
-  Vec3d d = normalize((sPos - P.center) + toD(right) * 7.0);
-  pPos = P.center + d * surfaceRadius(nearIdx, d);
+  const int pi = sPlanet;
+  Vec3 right = rotate(sQuatLocal, Vec3(1, 0, 0));
+  Vec3 sf = rotate(sQuatLocal, Vec3(0, 0, -1));
+  Vec3d d = normalize(sLocal + toD(right) * 7.0);
+  pPlanet = pi;
+  pLocal = d * surfaceRadiusLocal(pi, d);
   Vec3 up = toF(d);
-  pFwd = sf - up * dot(sf, up);
-  if (length(pFwd) < 1e-3f) { Vec3 t1, t2; tangentBasis(up, t1, t2); pFwd = t1; }
-  pFwd = normalize(pFwd);
+  pFwdL = sf - up * dot(sf, up);
+  if (length(pFwdL) < 1e-3f) { Vec3 t1, t2; tangentBasis(up, t1, t2); pFwdL = t1; }
+  pFwdL = normalize(pFwdL);
   pPitch = 0.0f;
-  pVel = Vec3();
+  pVelL = Vec3();
   pGrounded = true;
+  nearIdx = pi;
+  syncPlayerWorld();
+}
+
+void Game::teleportPlayerWorld(const Vec3d& world, const Vec3& fwdWorld) {
+  pLocal = toLocal(pPlanet, world);
+  pFwdL = vecToLocal(pPlanet, fwdWorld);
+  pVelL = Vec3();
+  syncPlayerWorld();
 }
 
 void Game::spawnOnPlanet(int idx) {
   nearIdx = idx;
   const Planet& P = sys.planets[(size_t)idx];
   Vec3d sunDir = sunDirFor(idx);
-  Vec3d dir = sunDir;
+  Vec3d dir = rotate(conj(rotQ[(size_t)idx]), sunDir);  // fallback: sub-solar point
   for (int attempt = 0; attempt < 600; attempt++) {
     Rng r(hashCombine(sys.seed, 7000u + (uint64_t)attempt));
     float z = r.range(-1.0f, 1.0f), a = r.range(0.0f, 2.0f * kPi);
     float s = std::sqrt(std::max(0.0f, 1.0f - z * z));
-    Vec3d d((double)(s * std::cos(a)), (double)z, (double)(s * std::sin(a)));
-    if (dot(d, sunDir) < 0.5) continue;
-    float hh = terrainHeight(P.p, d);
+    Vec3d dl((double)(s * std::cos(a)), (double)z, (double)(s * std::sin(a)));
+    if (dot(rotate(rotQ[(size_t)idx], dl), sunDir) < 0.5) continue;
+    float hh = terrainHeight(P.p, dl);
     if (P.p.hasWater && hh < P.p.waterLevel + 3.0f) continue;
-    if (terrainSlopeAt(P.p, d) > 0.12f) continue;
-    dir = d;
+    if (terrainSlopeAt(P.p, dl) > 0.12f) continue;
+    dir = dl;
     break;
   }
   Vec3 heading = toF(cross(dir, Vec3d(0, 1, 0)));
-  placeShipLanded(idx, dir, heading);
+  placeShipLandedLocal(idx, dir, heading);
   mode = Mode::OnFoot;
   placePlayerBesideShip();
 }
@@ -261,11 +426,13 @@ void Game::respawnShip() {
 }
 
 void Game::damagePlayer(float d) {
+  if (d > 0.4f && damageTimer > 0.5f) pushSound(SND_DAMAGE);
   shield -= d;
   damageTimer = 0.0f;
 }
 
 void Game::damageShip(float d) {
+  if (d > 0.4f && sDamageTimer > 0.5f) pushSound(SND_DAMAGE);
   sShield -= d;
   sDamageTimer = 0.0f;
   if (sShield <= 0.0f) respawnShip();
@@ -277,73 +444,21 @@ void Game::startModeBlend() {
   blendT_ = 0.0f;
 }
 
-void Game::buildNeighbors() {
-  neighbors.clear();
-  const float cellLy = 4.0f;  // one galaxy cell spans about 4 light years
-  const Vec3 me = Vec3((float)gx, (float)gy, (float)gz) + galaxyCellOffset(universeSeed, gx, gy, gz);
-  for (int dz = -5; dz <= 5; dz++)
-    for (int dy = -5; dy <= 5; dy++)
-      for (int dx = -5; dx <= 5; dx++) {
-        if (dx == 0 && dy == 0 && dz == 0) continue;
-        int x = gx + dx, y = gy + dy, z = gz + dz;
-        Vec3 pos = Vec3((float)x, (float)y, (float)z) + galaxyCellOffset(universeSeed, x, y, z);
-        Vec3 d = (pos - me) * cellLy;
-        float dist = length(d);
-        if (dist < 0.5f) continue;
-        StarPeek sp = peekStar(universeSeed, x, y, z);
-        float lum = 1.0f;
-        switch (sp.star.cls[0]) {
-          case 'B': lum = 6.0f; break;
-          case 'W': lum = 2.2f; break;
-          case 'R': lum = 0.35f; break;
-          default: lum = 1.0f; break;
-        }
-        float I = lum * 16.0f / (dist * dist);
-        NeighborStar n;
-        n.gx = x; n.gy = y; n.gz = z;
-        n.dir = d / dist;
-        n.distLy = dist;
-        n.color = sp.star.color;
-        n.intensity = clampf(0.25f + 0.75f * std::sqrt(I), 0.2f, 1.6f);
-        n.sizePx = 12.0f + 80.0f * clampf(I, 0.0f, 1.5f);
-        n.name = sp.name;
-        neighbors.push_back(n);
-      }
-}
-
-void Game::updateWarpTarget() {
-  warpTargetValid = false;
-  warpTargetIdx = -1;
-  if (mode != Mode::InShip || sLanded || warpT > 0.0f) return;
-  Vec3 fwd = rotate(sQuat, Vec3(0, 0, -1));
-  float best = 0.9962f;  // 5 degree aiming cone
-  for (size_t i = 0; i < neighbors.size(); i++) {
-    float d = dot(fwd, neighbors[i].dir);
-    if (d > best) { best = d; warpTargetIdx = (int)i; }
-  }
-  warpTargetValid = warpTargetIdx >= 0;
-}
-
-float Game::speedInC() const {
-  if (warpT > 0.0f) {
-    float s = warpT < 1.3f ? warpT / 1.3f : 1.0f - (warpT - 1.3f) / 1.9f;
-    s = saturate(s);
-    return 1.0f + 49999.0f * s * s * s;
-  }
-  return displaySpeed() / kLightSpeed;
-}
-
 void Game::updateNearestBody() {
-  Vec3d ap = (mode == Mode::OnFoot) ? pPos : sPos;
-  double best = 1e30;
-  int bi = 0;
-  for (size_t i = 0; i < sys.planets.size(); i++) {
-    double alt = length(ap - sys.planets[i].center) - (double)sys.planets[i].p.radius;
-    if (alt < best) { best = alt; bi = (int)i; }
+  if (mode == Mode::OnFoot) {
+    nearIdx = pPlanet;
+    nearAlt = altitudeAt(nearIdx, pPos, true);
+  } else {
+    double best = 1e30;
+    int bi = 0;
+    for (size_t i = 0; i < sys.planets.size(); i++) {
+      double alt = length(sPos - sys.planets[i].center) - (double)sys.planets[i].p.radius;
+      if (alt < best) { best = alt; bi = (int)i; }
+    }
+    nearIdx = bi;
+    nearAlt = best < 6000.0 ? altitudeAt(bi, sPos, true) : best;
   }
-  nearIdx = bi;
-  nearAlt = best < 6000.0 ? altitudeAt(bi, ap, true) : best;
-  atmoNear = atmoFactor(bi, nearAlt);
+  atmoNear = atmoFactor(nearIdx, nearAlt);
 }
 
 // ------------------------------------------------------------------ main update
@@ -359,11 +474,28 @@ void Game::update(float dt, const InputState& in) {
     startModeBlend();
     addToast(thirdPerson ? "Camera: third person" : (mode == Mode::OnFoot ? "Camera: first person" : "Camera: cockpit view"));
   }
+  if (in.timePressed) {
+    timeScaleIdx = (timeScaleIdx + 1) & 3;
+    addToast("Time scale: x" + std::to_string((long)timeScaleOf(timeScaleIdx)) +
+             (timeScaleIdx == 0 ? " (real time)" : ""));
+  }
+  if (in.sndPressed) {
+    soundOn = !soundOn;
+    addToast(soundOn ? "Sound on" : "Sound muted");
+  }
   for (Toast& t : toasts) t.ttl -= dt;
   while (!toasts.empty() && toasts.front().ttl <= 0.0f) toasts.pop_front();
 
-  updateWarp(dt);
-  if (warpT <= 0.0f) {
+  updatePlanets(dt);
+  if (mode == Mode::OnFoot) syncPlayerWorld();
+  if (sLanded) {
+    sPos = toWorld(sPlanet, sLocal);
+    sQuat = normalize(rotQ[(size_t)sPlanet] * sQuatLocal);
+    sVel = Vec3();
+  }
+
+  updateJump(dt);
+  if (jumpKind == JUMP_NONE) {
     if (in.usePressed) interact();
     if (mode == Mode::OnFoot) updateOnFoot(dt, in);
     else updateShip(dt, in);
@@ -377,27 +509,26 @@ void Game::update(float dt, const InputState& in) {
 }
 
 void Game::updateOnFoot(float dt, const InputState& in) {
-  const int pi = nearIdx;
+  const int pi = pPlanet;
   const Planet& P = sys.planets[(size_t)pi];
-  Vec3d local = pPos - P.center;
-  double r = length(local);
-  Vec3 up = toF(local / r);
+  double r = length(pLocal);
+  Vec3 up = toF(pLocal / r);
 
-  pFwd = pFwd - up * dot(pFwd, up);
-  if (length(pFwd) < 1e-4f) { Vec3 t1, t2; tangentBasis(up, t1, t2); pFwd = t1; }
-  pFwd = normalize(pFwd);
-  pFwd = rotateAround(pFwd, up, -in.lookDX * 0.0045f);
+  pFwdL = pFwdL - up * dot(pFwdL, up);
+  if (length(pFwdL) < 1e-4f) { Vec3 t1, t2; tangentBasis(up, t1, t2); pFwdL = t1; }
+  pFwdL = normalize(pFwdL);
+  pFwdL = rotateAround(pFwdL, up, -in.lookDX * 0.0045f);
   pPitch = clampf(pPitch - in.lookDY * 0.0040f, -1.4f, 1.4f);
 
-  Vec3 right = normalize(cross(pFwd, up));
+  Vec3 right = normalize(cross(pFwdL, up));
   float speed = in.runHeld ? 12.0f : 5.5f;
   if (inWater) speed *= 0.55f;
-  Vec3 wish = pFwd * in.moveY + right * in.moveX;
+  Vec3 wish = pFwdL * in.moveY + right * in.moveX;
   float wl = length(wish);
   if (wl > 1.0f) wish = wish / wl;
 
-  float vUp = dot(pVel, up);
-  Vec3 vTan = pVel - up * vUp;
+  float vUp = dot(pVelL, up);
+  Vec3 vTan = pVelL - up * vUp;
   Vec3 dv = wish * speed - vTan;
   float maxd = (pGrounded ? 45.0f : 7.0f) * dt;
   float dl = length(dv);
@@ -420,32 +551,37 @@ void Game::updateOnFoot(float dt, const InputState& in) {
   vUp = std::max(vUp, -80.0f);
 
   Vec3 newVel = vTan + up * vUp;
-  pPos += toD(newVel) * (double)dt;
+  pLocal += toD(newVel) * (double)dt;
 
-  Vec3d nl = pPos - P.center;
-  double nr = length(nl);
-  Vec3d nd = nl / nr;
+  double nr = length(pLocal);
+  Vec3d nd = pLocal / nr;
   bool water = false;
-  double gr = surfaceRadius(pi, nd, &water);
+  double gr = surfaceRadiusLocal(pi, nd, &water);
   inWater = water;
   Vec3 nup = toF(nd);
   float radialV = dot(newVel, nup);
   if (nr <= gr) {
     if (-radialV > 20.0f) damagePlayer((-radialV - 20.0f) * 4.0f);
-    pPos = P.center + nd * gr;
+    pLocal = nd * gr;
     if (radialV < 0.0f) newVel = newVel - nup * radialV;
     pGrounded = true;
   } else if (nr - gr < 0.35 && radialV <= 0.2f) {
-    pPos = P.center + nd * gr;
+    pLocal = nd * gr;
     if (radialV < 0.0f) newVel = newVel - nup * radialV;
     pGrounded = true;
   } else {
     pGrounded = false;
   }
-  pVel = newVel;
+  pVelL = newVel;
   pJetting = jetting;
   pSpeedH = length(vTan);
-  if (pGrounded) walkPhase += pSpeedH * dt * 1.1f;
+  if (pGrounded) {
+    walkPhase += pSpeedH * dt * 1.1f;
+    float s = std::sin(walkPhase);
+    if (pSpeedH > 1.0f && s * lastStepSin < 0.0f) pushSound(SND_STEP);
+    lastStepSin = s;
+  }
+  syncPlayerWorld();
 }
 
 void Game::levelShipRoll(const Vec3& planetUp, float maxAng) {
@@ -470,9 +606,56 @@ void Game::alignShipUp(const Vec3& planetUp, float maxAng) {
   sQuat = normalize(quatAxisAngle(axis / s, step) * sQuat);
 }
 
+void Game::updateJumpTargets() {
+  warpTargetValid = galaxyTargetValid = false;
+  warpTargetIdx = galaxyTargetIdx = -1;
+  if (mode != Mode::InShip || sLanded || jumpKind != JUMP_NONE) return;
+  Vec3 fwd = rotate(sQuat, Vec3(0, 0, -1));
+  float best = 0.9962f;  // 5 degree aiming cone for stars
+  for (size_t i = 0; i < neighbors.size(); i++) {
+    float d = dot(fwd, neighbors[i].dir);
+    if (d > best) { best = d; warpTargetIdx = (int)i; }
+  }
+  warpTargetValid = warpTargetIdx >= 0;
+  best = 0.9986f;  // 3 degree cone for galaxies (selected independently of stars)
+  for (size_t i = 0; i < galaxies.size(); i++) {
+    float d = dot(fwd, galaxies[i].dir);
+    if (d > best) { best = d; galaxyTargetIdx = (int)i; }
+  }
+  galaxyTargetValid = galaxyTargetIdx >= 0;
+}
+
 void Game::updateShip(float dt, const InputState& in) {
   const int pi = nearIdx;
   const Planet& P = sys.planets[(size_t)pi];
+
+  if (sLanded) {
+    sVel = Vec3();
+    sSpeed = 0.0f;
+    sPulse = false;
+    sBank = 0.0f;
+    sAlt = (float)nearAlt;
+    if (in.landPressed) {
+      Vec3 pUp = toF(normalize(sPos - P.center));
+      sLanded = false;
+      sVel = pUp * 18.0f;
+      pushSound(SND_LAUNCH);
+      addToast("Launch! Thrusters engaged.");
+    }
+    return;
+  }
+
+  // Carry the ship along with the planet it is close to (orbital motion, then rotation in the atmosphere).
+  {
+    double d0 = length(sPos - P.center) - (double)P.p.radius;
+    if (d0 < (double)P.p.radius * 4.0) sPos += centerDelta[(size_t)pi];
+    if (d0 < (double)P.p.atmoHeight) {
+      sPos = P.center + rotate(rotDelta[(size_t)pi], sPos - P.center);
+      sQuat = normalize(rotDelta[(size_t)pi] * sQuat);
+      sVel = rotate(rotDelta[(size_t)pi], sVel);
+    }
+  }
+
   Vec3d local = sPos - P.center;
   double r = length(local);
   Vec3d dirD = local / r;
@@ -483,40 +666,33 @@ void Game::updateShip(float dt, const InputState& in) {
   float atmo = atmoFactor(pi, (double)alt);
   sAlt = alt;
 
-  if (sLanded) {
-    sVel = Vec3();
-    sSpeed = 0.0f;
-    sPulse = false;
-    sBank = 0.0f;
-    if (in.landPressed) {
-      sLanded = false;
-      sVel = pUp * 18.0f;
-      addToast("Launch! Thrusters engaged.");
-    }
-    return;
-  }
-
   Vec3 fwd = rotate(sQuat, Vec3(0, 0, -1));
   Vec3 right = rotate(sQuat, Vec3(1, 0, 0));
 
+  updateJumpTargets();
   if (in.landPressed) {
     if (sLanding) { sLanding = false; addToast("Landing cancelled"); }
     else if (alt < 150.0f && length(sVel) < 150.0f && near) { sLanding = true; addToast("Landing sequence engaged"); }
     else addToast("Descend below 150 m and slow down to land");
   }
-  updateWarpTarget();
   if (in.warpPressed) {
-    if (!warpTargetValid) addToast("Aim the ship at a star to select a warp destination");
-    else if (nearAlt < 8000.0) addToast("Warp needs a clear path: fly 8 km from any surface");
-    else if (countOf(RES_SODIUM) < 25) addToast("Warp drive needs 25 Sodium");
+    if (!warpTargetValid) { addToast("Aim the ship at a star to select a light-speed destination"); pushSound(SND_FAIL); }
+    else if (nearAlt < 8000.0) { addToast("Light drive needs a clear path: fly 8 km from any surface"); pushSound(SND_FAIL); }
+    else if (countOf(RES_SODIUM) < 10) { addToast("Light drive needs 10 Sodium"); pushSound(SND_FAIL); }
     else {
-      const NeighborStar& tgt = neighbors[(size_t)warpTargetIdx];
-      warpDest[0] = tgt.gx; warpDest[1] = tgt.gy; warpDest[2] = tgt.gz;
-      addToast("Warp target locked: " + tgt.name + " (" + std::to_string((int)(tgt.distLy + 0.5f)) + " ly)");
-      removeItem(RES_SODIUM, 25);
-      warpT = 0.001f;
-      warpSwapped = false;
-      addToast("Warp drive charging...");
+      removeItem(RES_SODIUM, 10);
+      startJump(JUMP_STAR);
+      return;
+    }
+  }
+  if (in.galaxyPressed) {
+    if (!galaxyTargetValid) { addToast("Aim at a distant galaxy (faint glow) for an intergalactic jump"); pushSound(SND_FAIL); }
+    else if (nearAlt < 8000.0) { addToast("Intergalactic drive needs a clear path: fly 8 km from any surface"); pushSound(SND_FAIL); }
+    else if (countOf(RES_SODIUM) < 50) { addToast("Intergalactic drive needs 50 Sodium"); pushSound(SND_FAIL); }
+    else {
+      removeItem(RES_SODIUM, 50);
+      startJump(JUMP_GALAXY);
+      return;
     }
   }
 
@@ -534,11 +710,9 @@ void Game::updateShip(float dt, const InputState& in) {
   Vec3 target;
   float k;
   const bool boost = in.boostHeld;
-  if (sLanding) {
-    if (std::fabs(in.moveY) > 0.5f || boost) {
-      sLanding = false;
-      addToast("Landing aborted");
-    }
+  if (sLanding && (std::fabs(in.moveY) > 0.5f || boost)) {
+    sLanding = false;
+    addToast("Landing aborted");
   }
   if (sLanding) {
     alignShipUp(pUp, 1.2f * dt);
@@ -582,6 +756,10 @@ void Game::updateShip(float dt, const InputState& in) {
     sLanded = true;
     sLanding = false;
     sVel = Vec3();
+    sPlanet = pi;
+    sLocal = toLocal(pi, sPos);
+    sQuatLocal = normalize(conj(rotQ[(size_t)pi]) * sQuat);
+    pushSound(SND_LAND);
     addToast("Landed. Use EXIT to leave the ship.");
   }
 
@@ -598,19 +776,19 @@ void Game::updateShip(float dt, const InputState& in) {
 
 void Game::interact() {
   if (mode == Mode::OnFoot) {
-    PlanetRuntime& R = *rt[(size_t)nearIdx];
-    const Planet& P = sys.planets[(size_t)nearIdx];
+    PlanetRuntime& R = *rt[(size_t)pPlanet];
     Poi* best = nullptr;
     double bd = 9.0;
     for (Poi& poi : R.pois) {
       if (R.usedPois.count(poi.id)) continue;
-      double d = length(P.center + poi.pos - pPos);
+      double d = length(toWorld(pPlanet, poi.pos) - pPos);
       if (d < bd) { bd = d; best = &poi; }
     }
     if (best) { usePoi(*best, R); return; }
     if (sLanded && length(sPos - pPos) < 12.0) {
       mode = Mode::InShip;
       startModeBlend();
+      pushSound(SND_ENTER_SHIP);
       addToast("Boarded ship. Press LAUNCH to take off.");
       return;
     }
@@ -620,6 +798,7 @@ void Game::interact() {
       mode = Mode::OnFoot;
       placePlayerBesideShip();
       startModeBlend();
+      pushSound(SND_EXIT_SHIP);
       addToast("You stepped out of the ship");
     } else {
       addToast("Land the ship before exiting");
@@ -717,16 +896,17 @@ void Game::updateSurvival(float dt, const InputState&) {
 void Game::updateScan(float dt, const InputState& in) {
   scanCooldown = std::max(0.0f, scanCooldown - dt);
   scanRingT += dt;
-  if (!in.scanPressed) return;
+  if (!in.scanPressed || jumpKind != JUMP_NONE) return;
   if (mode == Mode::OnFoot) {
     if (scanCooldown > 0.0f) return;
     scanCooldown = 1.5f;
     scanRingT = 0.0f;
+    pushSound(SND_SCAN);
     PlanetRuntime& R = *rt[(size_t)nearIdx];
     const Planet& P = sys.planets[(size_t)nearIdx];
     int found = 0, newDisc = 0;
     for (const Entity& e : R.nearEnts) {
-      double d = length(P.center + e.pos - pPos);
+      double d = length(toWorld(nearIdx, e.pos) - pPos);
       if (d > 300.0) continue;
       if (isResource(e.type)) {
         if (!R.mined.count(e.id)) { scanned[e.id] = time_ + 45.0; found++; }
@@ -740,10 +920,11 @@ void Game::updateScan(float dt, const InputState& in) {
       }
     }
     for (Poi& poi : R.pois)
-      if (length(P.center + poi.pos - pPos) < 4000.0) discoverPoi(poi, R);
+      if (length(toWorld(nearIdx, poi.pos) - pPos) < 4000.0) discoverPoi(poi, R);
     addToast("Scan complete: " + std::to_string(found) + " resources tagged" +
              (newDisc ? ", " + std::to_string(newDisc) + " new discoveries" : std::string()));
   } else {
+    pushSound(SND_SCAN);
     int fresh = 0;
     for (size_t i = 0; i < sys.planets.size(); i++) {
       uint64_t key = hashCombine(sys.seed, 9000u + (uint64_t)i);
@@ -773,7 +954,7 @@ void Game::spawnSparks(const Vec3d& at, const Vec3& col, int n) {
 void Game::updateMining(float dt, const InputState& in) {
   beamActive = false;
   mineTargetValid = false;
-  if (mode != Mode::OnFoot) return;
+  if (mode != Mode::OnFoot || jumpKind != JUMP_NONE) return;
   if (!in.mineHeld || energy < 0.2f || invOpen) return;
   PlanetRuntime& R = *rt[(size_t)nearIdx];
   const Planet& P = sys.planets[(size_t)nearIdx];
@@ -784,7 +965,7 @@ void Game::updateMining(float dt, const InputState& in) {
   for (size_t i = 0; i < R.nearEnts.size(); i++) {
     const Entity& e = R.nearEnts[i];
     if (!isResource(e.type) || R.mined.count(e.id)) continue;
-    Vec3d c = P.center + e.pos + toD(e.up) * (double)(e.scale * 0.9f);
+    Vec3d c = toWorld(nearIdx, e.pos + toD(e.up) * (double)(e.scale * 0.9f));
     Vec3d oc = c - camPos;
     double t = dot(oc, fwdD);
     if (t < minT || t > bestT) continue;
@@ -798,7 +979,7 @@ void Game::updateMining(float dt, const InputState& in) {
   if (thirdPerson) {
     Vec3 pu = toF(normalize(pPos - P.center));
     Vec3 pr = normalize(cross(pFwd, pu));
-    beamStart = pPos + toD(pu * 1.25f + pr * 0.3f + pFwd * 0.45f);
+    beamStart = pPos + toD(pu * 1.2f + pr * 0.3f + pFwd * 0.5f);
   } else {
     beamStart = camPos + toD(camRight) * 0.28 - toD(camUp) * 0.22 + fwdD * 0.6;
   }
@@ -826,19 +1007,21 @@ void Game::updateMining(float dt, const InputState& in) {
   while (mineAccum >= 1.0f) {
     if (addItem(res, 1) == 0) break;
     mineAccum -= 1.0f;
+    if (++pickupCounter_ % 8 == 0) pushSound(SND_PICKUP);
   }
   spawnSparks(beamEnd, resourceColor(res), 2);
   if (remaining <= 0.01f) {
     R.mined.insert(e.id);
     R.remaining.erase(e.id);
     spawnSparks(beamEnd, resourceColor(res), 24);
+    pushSound(SND_DEPLETED);
     addToast(std::string(resourceName(res)) + " source depleted");
   } else {
     R.remaining[e.id] = remaining;
   }
 }
 
-// ------------------------------------------------------------------ world, warp
+// ------------------------------------------------------------------ world
 
 void Game::updateWorld(float dt) {
   for (size_t i = 0; i < particles.size();) {
@@ -858,33 +1041,64 @@ void Game::updateWorld(float dt) {
   if (nearAlt < 700.0) {
     if (!R.poisBuilt) buildPois(P, R);
     Vec3d ap = (mode == Mode::OnFoot) ? pPos : sPos;
-    Vec3d local = ap - P.center;
+    Vec3d local = toLocal(nearIdx, ap);
     if (!R.nearValid || length(local - R.nearCenter) > 22.0) refreshNearEntities(P, R, local);
     updateFauna(P, R, time_);
     for (Poi& poi : R.pois)
-      if (length(P.center + poi.pos - ap) < 1500.0) discoverPoi(poi, R);
+      if (length(toWorld(nearIdx, poi.pos) - ap) < 1500.0) discoverPoi(poi, R);
   } else if (R.nearValid) {
     R.nearEnts.clear();
     R.nearValid = false;
   }
 }
 
-void Game::updateWarp(float dt) {
-  if (warpT <= 0.0f) { warpFlash = 0.0f; return; }
-  warpT += dt;
-  sVel = Vec3();
-  if (!warpSwapped && warpT > 1.3f) {
-    performJump();
-    warpSwapped = true;
-  }
-  if (warpT <= 1.3f) warpFlash = smoothstepf(0.0f, 1.3f, warpT);
-  else warpFlash = 1.0f - smoothstepf(1.3f, 3.2f, warpT);
-  if (warpT > 3.2f) { warpT = 0.0f; warpSwapped = false; warpFlash = 0.0f; }
+// ------------------------------------------------------------------ light-speed travel
+
+float Game::warpIntensity() const {
+  if (jumpKind == JUMP_NONE) return 0.0f;
+  return saturate(std::sin(kPi * saturate(jumpT / jumpTotal)));
 }
 
-void Game::performJump() {
-  jumpCount++;
-  loadSystem(warpDest[0], warpDest[1], warpDest[2]);
+double Game::speedInC() const {
+  if (jumpKind != JUMP_NONE) {
+    double ramp = 0.0;
+    if (jumpT < 1.5f) ramp = (double)(jumpT / 1.5f) * (double)(jumpT / 1.5f);
+    else if (jumpT > 1.5f + jumpTravel) ramp = std::max(0.0, 1.0 - (double)(jumpT - 1.5f - jumpTravel) / 1.5);
+    double tc = clampd((double)(jumpT - 1.5f) / (double)jumpTravel, 0.0, 1.0);
+    double dsdt = 6.0 * tc * (1.0 - tc) / (double)jumpTravel;
+    double unitsPerSec = jumpDist * dsdt;
+    double c = unitsPerSec * kLyPerSecInC * (jumpKind == JUMP_GALAXY ? 1.0e6 : 1.0);
+    return std::max(ramp, c);
+  }
+  return (double)displaySpeed() / (double)kLightSpeed;
+}
+
+void Game::startJump(int kind) {
+  jumpKind = kind;
+  jumpT = 0.0f;
+  jumpSwapped = false;
+  if (kind == JUMP_STAR) {
+    const NeighborStar& t = neighbors[(size_t)warpTargetIdx];
+    jumpEnd = t.pos;
+    jumpDist = t.distLy;
+    jumpTravel = 8.0f + 2.0f * std::sqrt(t.distLy);
+    jumpDestCell[0] = t.gx; jumpDestCell[1] = t.gy; jumpDestCell[2] = t.gz;
+    addToast("Light drive locked: " + t.name + " (" + std::to_string((int)(t.distLy + 0.5f)) + " ly)");
+  } else {
+    const GalaxyView& g = galaxies[(size_t)galaxyTargetIdx];
+    jumpEnd = g.pos;
+    jumpDist = g.distMly;
+    jumpTravel = 14.0f + 3.0f * std::sqrt(g.distMly);
+    jumpDestGal[0] = g.gx; jumpDestGal[1] = g.gy; jumpDestGal[2] = g.gz;
+    addToast("Intergalactic jump locked: " + g.info.name + " (" + std::to_string((int)(g.distMly + 0.5f)) + " million ly)");
+  }
+  jumpTotal = jumpTravel + 3.0f;
+  sVel = Vec3();
+  sLanding = false;
+  pushSound(SND_JUMP_CHARGE);
+}
+
+void Game::placeShipAtArrival() {
   const Planet& P0 = sys.planets[0];
   Vec3d toStar = normalize(-P0.center);
   sPos = P0.center + toStar * ((double)P0.p.radius * 9.0 + 8000.0);
@@ -899,8 +1113,59 @@ void Game::performJump() {
   sLanding = false;
   nearIdx = 0;
   blendT_ = 1.0f;
-  addToast("Arrived in the " + sys.name + " system (" + sys.star.cls + " star, " +
-           std::to_string(sys.planets.size()) + " bodies)");
+}
+
+void Game::performArrival() {
+  if (jumpKind == JUMP_STAR) {
+    jumpCount++;
+    loadSystem(jumpDestCell[0], jumpDestCell[1], jumpDestCell[2]);
+    placeShipAtArrival();
+    addToast("Arrived in the " + sys.name + " system (" + sys.star.cls + " star, " +
+             std::to_string(sys.planets.size()) + " bodies)");
+  } else {
+    galaxyJumps++;
+    galX = jumpDestGal[0]; galY = jumpDestGal[1]; galZ = jumpDestGal[2];
+    uint64_t h = hashCombine(universeSeed ^ 0xA5A5ull, galaxySeedOf(universeSeed, galX, galY, galZ));
+    int cx = (int)(h % 9u) - 4, cy = (int)((h >> 8) % 9u) - 4, cz = (int)((h >> 16) % 9u) - 4;
+    loadSystem(cx, cy, cz);
+    placeShipAtArrival();
+    addToast("Welcome to " + galaxy.name + ", a " + galaxyTypeName(galaxy.type) + " galaxy. System: " + sys.name);
+  }
+  cruiseSky = false;
+  starFade = 1.0f;
+  jumpSwapped = true;
+  pushSound(SND_ARRIVE);
+}
+
+void Game::updateJump(float dt) {
+  if (jumpKind == JUMP_NONE) { warpFlash = 0.0f; return; }
+  jumpT += dt;
+  sVel = Vec3();
+  const float tArrive = 1.5f + jumpTravel;
+  if (jumpT > 1.5f && jumpT < tArrive) {
+    float tc = saturate((jumpT - 1.5f) / jumpTravel);
+    float s = tc * tc * (3.0f - 2.0f * tc);
+    Vec3 view = jumpEnd * s;
+    cruiseSky = true;
+    if (jumpKind == JUMP_STAR) {
+      updateStarView(view);
+    } else {
+      updateGalaxyView(view);
+      starFade = 1.0f - saturate((jumpT - 1.5f) / 2.5f);
+    }
+  }
+  if (!jumpSwapped && jumpT >= tArrive) performArrival();
+  float f1 = 1.0f - smoothstepf(0.0f, 0.8f, std::fabs(jumpT - 1.5f));
+  float f2 = 1.0f - smoothstepf(0.0f, 0.8f, std::fabs(jumpT - tArrive));
+  warpFlash = std::max(f1, f2);
+  if (std::fabs(jumpT - 1.5f) < dt) pushSound(SND_JUMP_FLASH);
+  if (jumpT >= jumpTotal) {
+    jumpKind = JUMP_NONE;
+    warpFlash = 0.0f;
+    cruiseSky = false;
+    starFade = 1.0f;
+    skyVersion++;
+  }
 }
 
 // ------------------------------------------------------------------ camera
@@ -909,7 +1174,7 @@ void Game::updateCamera(float dt) {
   Vec3d tp;
   Quat tq;
   if (mode == Mode::OnFoot) {
-    const Planet& P = sys.planets[(size_t)nearIdx];
+    const Planet& P = sys.planets[(size_t)pPlanet];
     Vec3 up = toF(normalize(pPos - P.center));
     Vec3 fwd = pFwd - up * dot(pFwd, up);
     fwd = normalize(fwd);
@@ -957,7 +1222,9 @@ void Game::updateCamera(float dt) {
   camUp = rotate(camQuat, Vec3(0, 1, 0));
   camFwd = rotate(camQuat, Vec3(0, 0, -1));
   float baseFov = (mode == Mode::OnFoot) ? 1.25f : 1.15f;
-  float targetFov = baseFov + (mode == Mode::InShip ? saturate(sSpeed / 20000.0f) * 0.35f : 0.0f);
+  float targetFov = baseFov;
+  if (mode == Mode::InShip) targetFov += saturate(sSpeed / 20000.0f) * 0.35f;
+  if (jumpKind != JUMP_NONE) targetFov += 0.5f * warpIntensity();
   fov += (targetFov - fov) * (1.0f - std::exp(-4.0f * dt));
   if (dt == 0.0f) fov = targetFov;
 }
@@ -980,7 +1247,6 @@ void Game::prepareFrame(float asp) {
   tanY = std::tan(fov * 0.5f);
   frustum = makeFrustum(camRight, camUp, camFwd, fov, aspect);
 
-  // Camera-nearest body drives sky, fog and lighting.
   double bestAlt = 1e30, nearestSurf = 1e30;
   int bi = 0;
   for (size_t i = 0; i < sys.planets.size(); i++) {
@@ -992,6 +1258,8 @@ void Game::prepareFrame(float asp) {
   camBody = bi;
   const Planet& B = sys.planets[(size_t)bi];
   atmoCam = atmoFactor(bi, bestAlt);
+  // Thin atmospheres still fully cover the sky; only height above the planet fades it out.
+  skyAtmo = saturate(atmoCam * 1.6f);
   Vec3d lc = camPos - B.center;
   skyUp = toF(normalize(lc));
   Vec3 toStar = toF(normalize(-B.center));
@@ -1016,17 +1284,20 @@ void Game::prepareFrame(float asp) {
   if (mode == Mode::InShip) nearP = std::min(nearP, thirdPerson ? 3.0f : 0.5f);
   farP = 2.0e6f;
 
-  // Terrain streaming per planet.
   for (size_t i = 0; i < sys.planets.size(); i++) {
     const Planet& P = sys.planets[i];
     PlanetRuntime& R = *rt[i];
-    Vec3d cl = camPos - P.center;
-    double dist = length(cl);
+    double dist = length(camPos - P.center);
     bool want = dist < (double)P.p.radius * 16.0 + 8000.0;
     if (want) {
       R.unwantedTime = 0.0f;
       if (!R.lod) R.lod.reset(new TerrainLOD(P.p, uploader_));
-      R.lod->update(cl, frustum, 3.0, frame_);
+      // The terrain lives in the rotating planet frame: express the camera and frustum there.
+      Quat qi = conj(rotQ[i]);
+      Frustum fl = frustum;
+      for (int k = 0; k < 4; k++) fl.n[k] = rotate(qi, frustum.n[k]);
+      fl.fwd = rotate(qi, frustum.fwd);
+      R.lod->update(toLocal((int)i, camPos), fl, 3.0, frame_);
       if (R.lod->baseReady()) R.terrainMode = true;
       R.showBackup = R.terrainMode && !R.lod->baseReady();
     } else {

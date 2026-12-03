@@ -28,26 +28,44 @@ Uji logika di PC (tanpa GPU): `g++ -std=c++17 -O2 -o sim_test tests/sim_test.cpp
 | B | MINE (tahan, arahkan crosshair ke deposit) | BRAKE |
 | C | SCAN | SCAN (survei sistem) |
 | D | USE (landmark / naik pesawat) | LAND / LAUNCH / ABORT |
-| E | RUN | WARP (butuh 25 Sodium & jarak 8 km dari permukaan) / EXIT saat mendarat |
+| E | RUN | WARP ke bintang yang dibidik (10 Sodium, jarak 8 km dari permukaan) / EXIT saat mendarat |
 | INV | buka inventaris; ketuk item untuk memakainya | |
 | CAM | ganti kamera orang ketiga (TPP) ↔ orang pertama | ganti kamera chase ↔ kokpit |
+| TIME | ganti kecepatan waktu x1 / x60 / x600 / x3600 | sama |
+| SND | suara hidup/mati | sama |
+| GXY | (tersembunyi) | lompatan antargalaksi ke galaksi yang dibidik |
 
 Resource: **Oxygen** → life support, **Sodium** → hazard protection + bahan warp, **Carbon** → energi
 jetpack/mining beam, **Ferrite** → perbaikan shield.
 
 ## Fitur realisme terbaru
 
-* **Kamera TPP/FPP:** default orang ketiga (over-the-shoulder) dengan model astronot yang berjalan, berayun, dan
-  menyemburkan api jetpack; di pesawat ada chase camera atau pandangan kokpit. Transisi kamera dihaluskan.
-* **Bintang beneran:** 1.330 bintang di langit adalah sistem bintang tetangga yang nyata (galaksi dibuat dari grid
-  seed): masing-masing punya kelas (biru/putih/kuning/merah), warna, kecerahan sesuai jarak, glow dan diffraction
-  spike. Bintang lokal tampil sebagai matahari dengan glare. Latar belakang berisi ribuan bintang prosedural
-  berkelap-kelip dengan variasi magnitudo dan pita galaksi.
-* **Warp ke bintang yang dibidik:** arahkan pesawat ke sebuah bintang (kerucut 5°), HUD menampilkan nama dan jaraknya
-  dalam tahun cahaya; tombol WARP membawa Anda tepat ke sistem itu. Ada efek streak bintang dan kilatan.
-* **Meter kecepatan di atas bar status:** m/s atau km/s, persentase kecepatan cahaya (c), gauge logaritmik sampai c;
-  saat warp menampilkan kelipatan c (hingga 50.000x).
-* **Awan dinamis** pada planet beratmosfer dan halo atmosfer dari luar angkasa.
+* **Langit siang diperbaiki:** sebelumnya di planet beratmosfer tipis ±35% langit luar angkasa dan bintang tetap
+  tembus saat siang. Sekarang langit siang menutup penuh dan bintang muncul saat senja/malam atau di luar atmosfer.
+* **Astronot baru:** model berpermukaan halus (helm dengan visor emas, panel dada, tangki oksigen, sarung tangan,
+  sepatu bot) dengan ayunan tangan dan kaki, lengan membidik saat mining, dan api jetpack. Model ini dibuat
+  prosedural di kode (tanpa file aset eksternal).
+* **Kamera TPP/FPP** dengan tombol CAM (juga chase camera atau kokpit di pesawat).
+* **Gerak planet dan bintang memakai jam dunia nyata:** posisi orbit dan rotasi dihitung dari waktu UTC perangkat
+  (rotasi 3–12 jam, orbit Kepler-like 20 jam sampai beberapa hari, bulan terkunci pasang surut). Siang-malam nyata
+  terjadi karena planet berputar; tombol TIME mempercepat x60, x600, x3600. Pemain, pesawat yang mendarat, entitas,
+  dan awan ikut berputar bersama planet; bintang di langit bergerak relatif terhadap tanah.
+* **Perjalanan kecepatan cahaya nyata:** arahkan pesawat ke sebuah bintang (kerucut 5°), tekan WARP: kelipatan c
+  naik sampai jutaan kali, bintang bergeser dengan paralaks sesungguhnya selama 15–25 detik, lalu Anda tiba di sistem
+  itu. Biaya 10 Sodium.
+* **Alam semesta tak terbatas:** galaksi dialamatkan dengan koordinat 64-bit (praktis >10^50 galaksi), tiap galaksi
+  berisi tak terhingga sel bintang (koordinat int32 per sumbu, ±8x10^28 sistem). Semuanya dihasilkan prosedural dari
+  seed, tidak ada yang disimpan. Galaksi tetangga terlihat sebagai spiral/barred/elips/tak beraturan berukuran besar di
+  langit; bidik satu dan tekan tombol GXY (50 Sodium) untuk lompatan antargalaksi (kelipatan c hingga 10^12 atau lebih).
+* **Bintang beneran:** 1.330 bintang tetangga nyata (kelas, warna, kecerahan sesuai jarak, glow dan spike),
+  ribuan bintang latar berkelap-kelip, serta pita galaksi.
+* **Asteroid dan debu:** 2–6 asteroid per sistem (radius 250–700 m) yang bisa didarati dan ditambang, serta debu
+  angkasa yang diam di ruang sehingga melesat saat Anda terbang cepat.
+* **Suara prosedural (AAudio):** mesin pesawat, pulse drive, angin, jetpack, mining beam, ambient luar angkasa,
+  langkah kaki, scan, pickup, notifikasi, naik/turun pesawat, lepas landas, mendarat, suara warp, kerusakan.
+  Tombol SND untuk mute.
+* **Meter kecepatan di atas bar status** (m/s atau km/s, persen c, gauge logaritmik, kelipatan c saat warp), jam UTC,
+  serta tata letak HUD yang dirapikan.
 
 ## Arsitektur
 
@@ -82,8 +100,17 @@ Dirancang agar stabil di mobile dan bisa dibuild di GitHub Actions, sehingga dis
   sekitar 0,009% c (28 km/s). Kecepatan di atas c hanya ada pada animasi warp antarbintang; meter c dihitung
   dari kecepatan nyata dengan c = 299.792.458 m/s. Jarak antarbintang (±4 ly per sel) tidak ditempuh secara fisik.
 * **Skala planet** 1,5–4,2 km radius (NMS: puluhan–ratusan km); jarak antarplanet 60–100 km dengan pulse drive.
-* **Planet statis** (tidak berotasi/mengorbit), jadi **tidak ada siklus siang-malam**; sisi malam permanen ada
-  di sisi planet yang membelakangi bintang. Player memulai di sisi siang.
+* **Gerak planet** memang mengikuti jam nyata, tetapi tanpa simulasi gravitasi N-body: orbit adalah lingkaran Kepler-like
+  sederhana, dan kecepatan rotasi/orbit dipilih supaya terlihat dalam sesi bermain (rotasi 3–12 jam, bukan 24 jam).
+  Gerak proper bintang tetangga nyata sangat kecil sehingga tidak disimulasikan; yang terlihat adalah paralaks saat Anda
+  bepergian.
+* **Kecepatan cahaya:** perjalanan antarbintang berkecepatan jutaan kali c adalah "warp drive" fiksi, bukan fisika
+  relativitas nyata; waktu perjalanan dipadatkan ke 15–25 detik. Jarak antarbintang memakai sel ±4 ly dan galaksi
+  ±2 juta ly, bukan data astronomi nyata.
+* **Karakter astronot** dibuat prosedural di kode karena sandbox tidak punya akses internet untuk mengunduh model
+  3D; memasang model glTF/FBX buatan artis memerlukan menambahkan loader dan file aset.
+* **"Triliunan galaksi"** artinya ruang alamat yang praktis tak terbatas; galaksi hanya dihasilkan saat didekati dan
+  isinya (sistem, planet) dihasilkan prosedural, bukan hasil simulasi ilmiah.
 * **Medan** berupa heightfield (tanpa gua, overhang, atau terraforming/voxel). Mesh dibuat di thread utama
   dengan budget ±3 ms/frame, bukan thread pekerja/GPU compute.
 * **Tabrakan** pemain hanya dengan permukaan terrain/air; flora, batu, dan bangunan tidak solid.
@@ -93,7 +120,7 @@ Dirancang agar stabil di mobile dan bisa dibuild di GitHub Actions, sehingga dis
 * **Galaksi** diakses lewat warp ke sistem tetangga (walk pseudo-acak dari seed), tanpa peta galaksi/portal.
 * **Grafis**: pencahayaan Lambert + ambient, kabut eksponensial, langit prosedural di shader; tanpa shadow map,
   PBR, volumetric cloud, atau scattering atmosfer fisik. HUD memakai font bitmap 5x7 huruf kapital.
-* **Audio, save game, dan UI menu** belum ada.
+* **Save game dan menu** belum ada. Suara disintesis real-time (bukan rekaman), dan butuh Android 8.0+ (minSdk 26).
 * Kode **belum diuji di perangkat fisik**: logika inti diuji headless di PC (`tests/sim_test.cpp`), kode GL/Android
   hanya diperiksa sintaksnya terhadap header stub. Bila ada error kompilasi/runtime di CI atau perangkat,
   log `logcat -s Starfarer` membantu mendiagnosis shader/EGL.

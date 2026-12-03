@@ -21,9 +21,11 @@ add_library(spacegame SHARED
     render/renderer.cpp
     render/hud.cpp
     platform/touch.cpp
+    platform/audio_synth.cpp
+    platform/audio_android.cpp
     platform/main.cpp)
 
 # Always optimise: procedural terrain generation is far too slow at -O0, even in debug APKs.
 target_compile_options(spacegame PRIVATE -O2 -Wall -Wno-unused-parameter)
 
-target_link_libraries(spacegame native_app_glue android log EGL GLESv3)
+target_link_libraries(spacegame native_app_glue android log EGL GLESv3 aaudio)

@@ -26,7 +26,7 @@ jobs:
         run: |
           C=app/src/main/cpp
           g++ -std=c++17 -O2 -Wall -Wextra -o sim_test tests/sim_test.cpp \
-            $C/game/universe.cpp $C/game/terrain.cpp $C/game/world.cpp $C/game/game.cpp
+            $C/game/universe.cpp $C/game/terrain.cpp $C/game/world.cpp $C/game/game.cpp $C/platform/audio_synth.cpp
           ./sim_test
 
   build-apk:

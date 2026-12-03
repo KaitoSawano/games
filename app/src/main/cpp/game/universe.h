@@ -46,9 +46,15 @@ struct PlanetParams {
 struct Planet {
   std::string name;
   PlanetParams p;
-  Vec3d center;        // position in the system frame (star at origin)
+  Vec3d center;        // current position in the system frame (star at origin), updated every frame
   int parent = -1;     // index of parent planet for moons
   bool isMoon = false;
+  bool isAsteroid = false;
+  // Orbital and rotational motion (all expressed in real seconds).
+  double orbitRadius = 0.0, orbitPhase = 0.0, orbitPeriod = 86400.0;
+  double incl = 0.0, inclPhase = 0.0;     // vertical wobble amplitude (m) of the orbit plane
+  double rotPeriod = 28800.0, rotPhase = 0.0;
+  float axisTilt = 0.3f;
 };
 
 struct Star {
@@ -66,7 +72,23 @@ struct StarSystem {
   std::vector<Planet> planets;
 };
 
-StarSystem generateSystem(uint64_t universeSeed, int gx, int gy, int gz);
+// Position of a body at absolute time T (seconds); moons orbit their parent.
+Vec3d planetCenterAt(const StarSystem& s, int idx, double T);
+// Rotation of a body about its (tilted) axis at time T.
+Quat planetRotationAt(const Planet& p, double T);
+
+// ---- Galaxies: an unbounded 3D grid of galaxies addressed by 64-bit coordinates.
+enum class GalaxyType : uint8_t { Spiral, Elliptical, Irregular, Barred };
+const char* galaxyTypeName(GalaxyType t);
+struct GalaxyInfo {
+  std::string name;
+  GalaxyType type = GalaxyType::Spiral;
+  Vec3 tint;
+};
+uint64_t galaxySeedOf(uint64_t universeSeed, int64_t x, int64_t y, int64_t z);
+GalaxyInfo galaxyInfoOf(uint64_t galaxySeed);
+
+StarSystem generateSystem(uint64_t galaxySeed, int gx, int gy, int gz);
 
 // Cheap preview of a galaxy cell's star (name and class) without generating its planets.
 struct StarPeek {

@@ -229,6 +229,22 @@ Planet makePlanet(Rng& r, uint64_t seed, bool moon, const std::string& name) {
   return pl;
 }
 
+Planet makeAsteroid(Rng& r, uint64_t seed, const std::string& name) {
+  Planet pl;
+  pl.name = name;
+  pl.isAsteroid = true;
+  PlanetParams& p = pl.p;
+  p.seed = seed;
+  p.radius = r.range(250.0f, 700.0f);
+  p.biome = Biome::Barren;
+  applyBiome(p, r);
+  p.hazard = Hazard::None;
+  p.hazardIntensity = 0.0f;
+  p.gravity = r.range(0.6f, 1.4f);
+  p.amplitude = p.radius * r.range(0.06f, 0.11f);
+  return pl;
+}
+
 uint64_t systemSeedOf(uint64_t universeSeed, int gx, int gy, int gz) {
   return hashCombine(hashCombine(hashCombine(universeSeed, (uint64_t)((int64_t)gx + 1000003)),
                                  (uint64_t)((int64_t)gy + 7919)),
@@ -276,14 +292,21 @@ StarSystem generateSystem(uint64_t universeSeed, int gx, int gy, int gz) {
   int planetCount = 3 + (int)(r.next() * 4.0f);
   if (planetCount > 6) planetCount = 6;
   double dist = 100000.0;
+  double maxDist = dist;
   for (int i = 0; i < planetCount; i++) {
     Planet pl = makePlanet(r, hashCombine(s.seed, 100u + (uint64_t)i), false, makeName(r, 2, 3));
-    double a = (double)r.range(0.0f, 2.0f * kPi);
-    double y = (double)r.range(-12000.0f, 12000.0f);
-    pl.center = Vec3d(std::cos(a) * dist, y, std::sin(a) * dist);
+    pl.orbitRadius = dist;
+    pl.orbitPhase = (double)r.range(0.0f, 2.0f * kPi);
+    pl.incl = (double)r.range(-12000.0f, 12000.0f);
+    pl.inclPhase = (double)r.range(0.0f, 2.0f * kPi);
+    // Kepler-like period: 20 hours at 100 km, growing with a^1.5.
+    pl.orbitPeriod = 20.0 * 3600.0 * std::pow(dist / 100000.0, 1.5);
+    pl.rotPeriod = (double)r.range(3.0f, 12.0f) * 3600.0;
+    pl.rotPhase = (double)r.range(0.0f, 2.0f * kPi);
+    pl.axisTilt = r.range(0.05f, 0.5f);
+    maxDist = dist;
     dist += (double)r.range(60000.0f, 100000.0f);
     int parentIdx = (int)s.planets.size();
-    Vec3d parentCenter = pl.center;
     float parentR = pl.p.radius;
     std::string parentName = pl.name;
     s.planets.push_back(pl);
@@ -293,14 +316,80 @@ StarSystem generateSystem(uint64_t universeSeed, int gx, int gy, int gz) {
     for (int m = 0; m < moons; m++) {
       static const char* suffix[] = {" a", " b", " c"};
       Planet mn = makePlanet(r, hashCombine(s.seed, 500u + (uint64_t)(i * 4 + m)), true, parentName + suffix[m]);
-      double ma = (double)r.range(0.0f, 2.0f * kPi);
       double md = (double)(parentR * 3.2f + r.range(6000.0f, 12000.0f)) + 7000.0 * (double)m;
-      mn.center = parentCenter + Vec3d(std::cos(ma) * md, (double)r.range(-3000.0f, 3000.0f), std::sin(ma) * md);
       mn.parent = parentIdx;
+      mn.orbitRadius = md;
+      mn.orbitPhase = (double)r.range(0.0f, 2.0f * kPi);
+      mn.incl = (double)r.range(-3000.0f, 3000.0f);
+      mn.inclPhase = (double)r.range(0.0f, 2.0f * kPi);
+      mn.orbitPeriod = 3.0 * 3600.0 * std::pow(md / 10000.0, 1.5);
+      mn.rotPeriod = mn.orbitPeriod;  // tidally locked to the parent
+      mn.rotPhase = mn.orbitPhase;
+      mn.axisTilt = r.range(0.0f, 0.2f);
       s.planets.push_back(mn);
     }
   }
+
+  // Asteroids: small landable rocks drifting between and beyond the planets.
+  int asteroids = 2 + (int)(r.next() * 5.0f);
+  for (int a = 0; a < asteroids; a++) {
+    Planet ast = makeAsteroid(r, hashCombine(s.seed, 900u + (uint64_t)a),
+                              "Asteroid " + makeName(r, 1, 2) + "-" + std::to_string(10 + a * 7));
+    double ad = (double)r.range(110000.0f, (float)(maxDist + 40000.0));
+    ast.orbitRadius = ad;
+    ast.orbitPhase = (double)r.range(0.0f, 2.0f * kPi);
+    ast.incl = (double)r.range(-20000.0f, 20000.0f);
+    ast.inclPhase = (double)r.range(0.0f, 2.0f * kPi);
+    ast.orbitPeriod = 20.0 * 3600.0 * std::pow(ad / 100000.0, 1.5);
+    ast.rotPeriod = (double)r.range(1800.0f, 7200.0f);
+    ast.rotPhase = (double)r.range(0.0f, 2.0f * kPi);
+    ast.axisTilt = r.range(0.0f, 1.2f);
+    s.planets.push_back(ast);
+  }
+  for (size_t i = 0; i < s.planets.size(); i++) s.planets[i].center = planetCenterAt(s, (int)i, 0.0);
   return s;
+}
+
+Vec3d planetCenterAt(const StarSystem& s, int idx, double T) {
+  const Planet& p = s.planets[(size_t)idx];
+  double th = p.orbitPhase + 2.0 * kPiD * (std::fmod(T, p.orbitPeriod) / p.orbitPeriod);
+  Vec3d off(std::cos(th) * p.orbitRadius, p.incl * std::sin(th + p.inclPhase), std::sin(th) * p.orbitRadius);
+  if (p.parent >= 0) return planetCenterAt(s, p.parent, T) + off;
+  return off;
+}
+
+Quat planetRotationAt(const Planet& p, double T) {
+  double ang = p.rotPhase + 2.0 * kPiD * (std::fmod(T, p.rotPeriod) / p.rotPeriod);
+  Vec3 axis = normalize(Vec3(std::sin(p.axisTilt), std::cos(p.axisTilt), 0.0f));
+  return quatAxisAngle(axis, (float)ang);
+}
+
+const char* galaxyTypeName(GalaxyType t) {
+  switch (t) {
+    case GalaxyType::Spiral: return "Spiral";
+    case GalaxyType::Elliptical: return "Elliptical";
+    case GalaxyType::Irregular: return "Irregular";
+    case GalaxyType::Barred: return "Barred Spiral";
+  }
+  return "Galaxy";
+}
+
+uint64_t galaxySeedOf(uint64_t universeSeed, int64_t x, int64_t y, int64_t z) {
+  return hashCombine(hashCombine(hashCombine(universeSeed ^ 0x6A1A7C0DEull, (uint64_t)x), (uint64_t)y), (uint64_t)z);
+}
+
+GalaxyInfo galaxyInfoOf(uint64_t galaxySeed) {
+  Rng r(galaxySeed ^ 0xBADC0FFEEull);
+  GalaxyInfo gi;
+  float t = r.next();
+  Vec3 base;
+  if (t < 0.40f) { gi.type = GalaxyType::Spiral; base = Vec3(0.70f, 0.78f, 1.0f); }
+  else if (t < 0.62f) { gi.type = GalaxyType::Barred; base = Vec3(1.0f, 0.82f, 0.62f); }
+  else if (t < 0.84f) { gi.type = GalaxyType::Elliptical; base = Vec3(1.0f, 0.85f, 0.60f); }
+  else { gi.type = GalaxyType::Irregular; base = Vec3(0.85f, 0.70f, 1.0f); }
+  gi.tint = jit(r, base, 0.10f);
+  gi.name = "NGC " + std::to_string(1000 + (int)(r.next() * 8999.0f));
+  return gi;
 }
 
 float terrainHeight(const PlanetParams& p, const Vec3d& dir) {

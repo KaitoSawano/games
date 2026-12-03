@@ -334,6 +334,61 @@ void main() {
 }
 )";
 
+const char* kGalaxyVS = R"(#version 300 es
+precision highp float;
+uniform mat4 uVP;
+uniform vec2 uScreen;
+layout(location = 0) in vec3 aDir;
+layout(location = 1) in vec2 aCorner;
+layout(location = 2) in vec4 aColSize;
+layout(location = 3) in float aParam;
+out vec2 vUV;
+out vec3 vCol;
+out float vParam;
+void main() {
+  vec4 c = uVP * vec4(aDir * 100.0, 1.0);
+  vec2 off = aCorner * aColSize.a * 2.0 / uScreen;
+  gl_Position = vec4(c.xy + off * c.w, c.z, c.w);
+  vUV = aCorner;
+  vCol = aColSize.rgb;
+  vParam = aParam;
+}
+)";
+
+const char* kGalaxyFS = R"(#version 300 es
+precision highp float;
+uniform float uFade;
+in vec2 vUV;
+in vec3 vCol;
+in float vParam;
+out vec4 outColor;
+void main() {
+  float type = floor(vParam);
+  float ang = fract(vParam) * 6.2831853;
+  float cs = cos(ang), sn = sin(ang);
+  vec2 p = vec2(cs * vUV.x + sn * vUV.y, -sn * vUV.x + cs * vUV.y);
+  float tilt = 0.30 + 0.55 * fract(vParam * 13.7);
+  p.y /= tilt;
+  float r = length(p);
+  float core = exp(-r * r * 28.0);
+  float disk = exp(-r * 4.2);
+  float th = atan(p.y, p.x);
+  float arms = 0.5 + 0.5 * cos(2.0 * th - 9.0 * r);
+  float v;
+  if (type < 0.5) {
+    v = core * 1.2 + disk * (0.20 + 0.70 * arms);
+  } else if (type < 1.5) {
+    v = exp(-r * r * 7.0) * 1.1;
+  } else if (type < 2.5) {
+    v = disk * (0.45 + 0.55 * sin(5.0 * p.x + 1.3) * sin(4.0 * p.y + 2.0)) + core * 0.5;
+  } else {
+    v = core * 1.2 + exp(-abs(p.y) * 12.0) * exp(-abs(p.x) * 3.2) * 0.9 + disk * (0.20 + 0.45 * arms);
+  }
+  v *= smoothstep(1.0, 0.7, length(vUV));
+  outColor = vec4(vCol * v * uFade, 1.0);
+}
+)";
+
 GLuint compileShader(GLenum type, const char* src) {
   GLuint s = glCreateShader(type);
   glShaderSource(s, 1, &src, nullptr);
@@ -507,6 +562,28 @@ bool Renderer::init() {
   cloud_.cover = glGetUniformLocation(p, "uCover");
   cloud_.time = glGetUniformLocation(p, "uTime");
 
+  p = buildProgram(kGalaxyVS, kGalaxyFS);
+  if (!p) return false;
+  galaxy_.id = p;
+  galaxy_.vp = glGetUniformLocation(p, "uVP");
+  galaxy_.screen = glGetUniformLocation(p, "uScreen");
+  galaxy_.fade = glGetUniformLocation(p, "uFade");
+
+  glGenVertexArrays(1, &galaxyVao_);
+  glGenBuffers(1, &galaxyVbo_);
+  glBindVertexArray(galaxyVao_);
+  glBindBuffer(GL_ARRAY_BUFFER, galaxyVbo_);
+  glBufferData(GL_ARRAY_BUFFER, 1024, nullptr, GL_DYNAMIC_DRAW);
+  glEnableVertexAttribArray(0);
+  glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 40, (const void*)0);
+  glEnableVertexAttribArray(1);
+  glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 40, (const void*)12);
+  glEnableVertexAttribArray(2);
+  glVertexAttribPointer(2, 4, GL_FLOAT, GL_FALSE, 40, (const void*)20);
+  glEnableVertexAttribArray(3);
+  glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, 40, (const void*)36);
+  glBindVertexArray(0);
+
   glGenVertexArrays(1, &starVao_);
   glGenBuffers(1, &starVbo_);
   glBindVertexArray(starVao_);
@@ -521,8 +598,9 @@ bool Renderer::init() {
   glEnableVertexAttribArray(3);
   glVertexAttribPointer(3, 1, GL_FLOAT, GL_FALSE, 40, (const void*)36);
   glBindVertexArray(0);
-  starSeed_ = 0;
+  starVersion_ = 0;
   starCount_ = 0;
+  galaxyCount_ = 0;
 
   for (int i = 0; i < MESH_COUNT; i++) {
     MeshData md;
@@ -557,11 +635,15 @@ void Renderer::shutdown() {
   if (pointVbo_) glDeleteBuffers(1, &pointVbo_);
   if (starVao_) glDeleteVertexArrays(1, &starVao_);
   if (starVbo_) glDeleteBuffers(1, &starVbo_);
+  if (galaxyVao_) glDeleteVertexArrays(1, &galaxyVao_);
+  if (galaxyVbo_) glDeleteBuffers(1, &galaxyVbo_);
+  galaxyVao_ = galaxyVbo_ = 0;
   starVao_ = starVbo_ = 0;
-  starSeed_ = 0;
+  starVersion_ = 0;
   starCount_ = 0;
+  galaxyCount_ = 0;
   emptyVao_ = pointVao_ = pointVbo_ = 0;
-  GLuint progs[7] = {lit_.id, flat_.id, atmo_.id, sky_.id, point_.id, star_.id, cloud_.id};
+  GLuint progs[8] = {lit_.id, flat_.id, atmo_.id, sky_.id, point_.id, star_.id, cloud_.id, galaxy_.id};
   for (GLuint pr : progs)
     if (pr) glDeleteProgram(pr);
   lit_ = LitLoc();
@@ -571,6 +653,7 @@ void Renderer::shutdown() {
   point_ = PointLoc();
   star_ = StarLoc();
   cloud_ = CloudLoc();
+  galaxy_ = StarLoc();
   ready_ = false;
 }
 
@@ -596,22 +679,50 @@ void Renderer::setLitFrame(Game& g, const Mat4& vp) {
 
 // ------------------------------------------------------------------ passes
 
-void Renderer::buildStarBuffer(const Game& g) {
-  starSeed_ = g.sys.seed;
+namespace {
+
+void basisOf(const Quat& q, Vec3& r, Vec3& u, Vec3& b) {
+  r = rotate(q, Vec3(1, 0, 0));
+  u = rotate(q, Vec3(0, 1, 0));
+  b = rotate(q, Vec3(0, 0, 1));
+}
+
+const float kCx[6] = {-1, 1, 1, -1, 1, -1}, kCy[6] = {-1, -1, 1, -1, 1, 1};
+
+}  // namespace
+
+void Renderer::buildSkyBuffers(const Game& g) {
+  starVersion_ = g.skyVersion;
+
   starCount_ = (int)g.neighbors.size();
-  static const float cx[6] = {-1, 1, 1, -1, 1, -1}, cy[6] = {-1, -1, 1, -1, 1, 1};
   std::vector<float> d;
   d.reserve((size_t)(starCount_ + 1) * 60);
   for (const NeighborStar& n : g.neighbors)
     for (int k = 0; k < 6; k++) {
       d.push_back(n.dir.x); d.push_back(n.dir.y); d.push_back(n.dir.z);
-      d.push_back(cx[k]); d.push_back(cy[k]);
+      d.push_back(kCx[k]); d.push_back(kCy[k]);
       d.push_back(n.color.x); d.push_back(n.color.y); d.push_back(n.color.z); d.push_back(n.sizePx);
       d.push_back(n.intensity);
     }
   d.resize(d.size() + 60, 0.0f);  // reserved quad for the local star glare
   glBindBuffer(GL_ARRAY_BUFFER, starVbo_);
   glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(d.size() * sizeof(float)), d.data(), GL_DYNAMIC_DRAW);
+
+  galaxyCount_ = (int)g.galaxies.size();
+  std::vector<float> gd;
+  gd.reserve((size_t)galaxyCount_ * 60 + 60);
+  for (const GalaxyView& gv : g.galaxies) {
+    Vec3 col = gv.color * gv.intensity;
+    for (int k = 0; k < 6; k++) {
+      gd.push_back(gv.dir.x); gd.push_back(gv.dir.y); gd.push_back(gv.dir.z);
+      gd.push_back(kCx[k]); gd.push_back(kCy[k]);
+      gd.push_back(col.x); gd.push_back(col.y); gd.push_back(col.z); gd.push_back(gv.sizePx);
+      gd.push_back(gv.param);
+    }
+  }
+  if (gd.empty()) gd.resize(60, 0.0f);
+  glBindBuffer(GL_ARRAY_BUFFER, galaxyVbo_);
+  glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(gd.size() * sizeof(float)), gd.data(), GL_DYNAMIC_DRAW);
 }
 
 void Renderer::drawSky(Game& g, float aspect, int w, int h, const Mat4& skyVP) {
@@ -626,38 +737,51 @@ void Renderer::drawSky(Game& g, float aspect, int w, int h, const Mat4& skyVP) {
   glUniform1f(sky_.tanY, g.tanY);
   glUniform3f(sky_.planetUp, g.skyUp.x, g.skyUp.y, g.skyUp.z);
   glUniform3f(sky_.sunDir, g.sunDirCam.x, g.sunDirCam.y, g.sunDirCam.z);
-  glUniform1f(sky_.atmo, g.atmoCam);
+  glUniform1f(sky_.atmo, g.skyAtmo);
   glUniform1f(sky_.day, g.daylight);
   glUniform3f(sky_.horizon, g.skyHorizon.x, g.skyHorizon.y, g.skyHorizon.z);
   glUniform3f(sky_.zenith, g.skyZenith.x, g.skyZenith.y, g.skyZenith.z);
   glUniform3f(sky_.sunset, g.skySunset.x, g.skySunset.y, g.skySunset.z);
   glUniform3f(sky_.sunColor, g.sys.star.color.x, g.sys.star.color.y, g.sys.star.color.z);
-  glUniform1f(sky_.sunAng, g.sunAngRadius);
+  glUniform1f(sky_.sunAng, g.cruiseSky ? 0.0005f : g.sunAngRadius);
   glUniform3f(sky_.nebula, g.sys.nebula.x, g.sys.nebula.y, g.sys.nebula.z);
   glUniform1f(sky_.time, (float)std::fmod(g.time_, 3600.0));
   glBindVertexArray(emptyVao_);
   glDrawArrays(GL_TRIANGLES, 0, 3);
 
-  // Real neighbouring stars (warp destinations) and the local star glare as glowing sprites.
-  if (g.sys.seed != starSeed_) buildStarBuffer(g);
+  if (g.skyVersion != starVersion_) buildSkyBuffers(g);
   glEnable(GL_BLEND);
   glBlendFunc(GL_ONE, GL_ONE);
+  const float visible = saturate(1.0f - g.skyAtmo * g.daylight * 1.1f);
+
+  // Distant galaxies (spiral, barred, elliptical, irregular smudges).
+  if (galaxyCount_ > 0 && visible > 0.01f) {
+    glUseProgram(galaxy_.id);
+    glUniformMatrix4fv(galaxy_.vp, 1, GL_FALSE, skyVP.m);
+    glUniform2f(galaxy_.screen, (float)w, (float)h);
+    glUniform1f(galaxy_.fade, visible);
+    glBindVertexArray(galaxyVao_);
+    glDrawArrays(GL_TRIANGLES, 0, galaxyCount_ * 6);
+  }
+
+  // Real neighbouring stars (light-speed destinations) and the local star glare.
   glUseProgram(star_.id);
   glUniformMatrix4fv(star_.vp, 1, GL_FALSE, skyVP.m);
   glUniform2f(star_.screen, (float)w, (float)h);
   glBindVertexArray(starVao_);
   glBindBuffer(GL_ARRAY_BUFFER, starVbo_);
-  glUniform1f(star_.fade, saturate(1.0f - g.atmoCam * g.daylight * 1.2f));
+  glUniform1f(star_.fade, visible * g.starFade);
   glDrawArrays(GL_TRIANGLES, 0, starCount_ * 6);
   {
-    static const float cx[6] = {-1, 1, 1, -1, 1, -1}, cy[6] = {-1, -1, 1, -1, 1, 1};
+    Vec3 sdir = g.cruiseSky ? g.homeDir : g.sunDirCam;
+    float size = g.cruiseSky ? 14.0f + 480.0f / (1.0f + 4.0f * g.homeDistLy)
+                             : (float)h * 0.20f * (0.5f + 0.5f * (1.0f - g.skyAtmo * g.daylight));
+    float inten = 0.9f * (g.cruiseSky ? g.starFade : 1.0f);
     float sun[60];
-    float size = (float)h * 0.20f * (0.5f + 0.5f * (1.0f - g.atmoCam * g.daylight));
-    float inten = 0.9f;
     for (int k = 0; k < 6; k++) {
       float* v = sun + k * 10;
-      v[0] = g.sunDirCam.x; v[1] = g.sunDirCam.y; v[2] = g.sunDirCam.z;
-      v[3] = cx[k]; v[4] = cy[k];
+      v[0] = sdir.x; v[1] = sdir.y; v[2] = sdir.z;
+      v[3] = kCx[k]; v[4] = kCy[k];
       v[5] = g.sys.star.color.x; v[6] = g.sys.star.color.y; v[7] = g.sys.star.color.z; v[8] = size;
       v[9] = inten;
     }
@@ -682,10 +806,14 @@ void Renderer::drawPlanet(Game& g, int i) {
     drawMesh(prefab_[MESH_SPHERE], m, P.p.avgCol, 0.0f, 1.0f, 0.0f);
   };
   if (R.terrainMode && R.lod) {
+    // Terrain patches live in the rotating planet frame.
+    const Quat& q = g.rotQ[(size_t)i];
+    Vec3 br, bu, bb;
+    basisOf(q, br, bu, bb);
     for (const PatchDraw& d : R.lod->visible()) {
       if (d.gpu == 0 || d.gpu > patches_.size()) continue;
       const GpuMesh& gm = patches_[d.gpu - 1];
-      Mat4 m = modelFromBasis(kRight, kUpV, kBack, toF(rel + d.origin), 1.0f, 1.0f, 1.0f);
+      Mat4 m = modelFromBasis(br, bu, bb, toF(rel + rotate(q, d.origin)), 1.0f, 1.0f, 1.0f);
       drawMesh(gm, m, white, 0.0f, 1.0f, 0.0f);
     }
     if (R.showBackup) sphereAt(P.p.radius - P.p.amplitude * 1.3f);
@@ -696,9 +824,9 @@ void Renderer::drawPlanet(Game& g, int i) {
 
 void Renderer::drawEntities(Game& g, int i) {
   if (i != g.nearIdx || g.nearAlt > 700.0) return;
-  const Planet& P = g.sys.planets[(size_t)i];
   PlanetRuntime& R = g.runtime(i);
   if (!R.nearValid) return;
+  const Quat& q = g.rotQ[(size_t)i];
   Vec3 sd = toF(g.sunDirFor(i));
   glUniform3f(lit_.sunDir, sd.x, sd.y, sd.z);
   const Vec3d camP = g.camPos;
@@ -709,14 +837,15 @@ void Renderer::drawEntities(Game& g, int i) {
     if (isResource(e.type)) maxD = 260.0f;
     else if (e.type == EntType::Fauna) maxD = 160.0f;
     else if (e.type == EntType::Rock || e.type == EntType::FloraBush) maxD = 170.0f;
-    Vec3 rel = toF(P.center + e.pos - camP);
+    Vec3 rel = toF(g.toWorld(i, e.pos) - camP);
     float d = length(rel);
     if (d > maxD) continue;
-    if (!g.frustum.sphereVisible(rel + e.up * (e.scale * 2.0f), e.scale * 5.0f + 2.0f)) continue;
+    Vec3 upW = rotate(q, e.up), fwdW = rotate(q, e.fwd);
+    if (!g.frustum.sphereVisible(rel + upW * (e.scale * 2.0f), e.scale * 5.0f + 2.0f)) continue;
     Vec3 pos = rel;
-    if (e.type == EntType::Fauna) pos += e.up * (0.07f * std::sin((float)g.time_ * 8.0f + e.phase));
-    Vec3 right = normalize(cross(e.fwd, e.up));
-    Mat4 m = modelFromBasis(right, e.up, -e.fwd, pos, e.scale, e.scale, e.scale);
+    if (e.type == EntType::Fauna) pos += upW * (0.07f * std::sin((float)g.time_ * 8.0f + e.phase));
+    Vec3 right = normalize(cross(fwdW, upW));
+    Mat4 m = modelFromBasis(right, upW, -fwdW, pos, e.scale, e.scale, e.scale);
     float emis = 0.0f;
     if (isResource(e.type)) {
       auto it = g.scanned.find(e.id);
@@ -729,12 +858,13 @@ void Renderer::drawEntities(Game& g, int i) {
                : poi.type == PoiType::Outpost ? MESH_OUTPOST
                : poi.type == PoiType::Wreck   ? MESH_WRECK
                                               : MESH_BEACON;
-    Vec3 rel = toF(P.center + poi.pos - camP);
+    Vec3 rel = toF(g.toWorld(i, poi.pos) - camP);
     float d = length(rel);
     if (d > 1800.0f) continue;
-    if (!g.frustum.sphereVisible(rel + poi.up * 6.0f, 16.0f)) continue;
-    Vec3 right = normalize(cross(poi.fwd, poi.up));
-    Mat4 m = modelFromBasis(right, poi.up, -poi.fwd, rel, 1.0f, 1.0f, 1.0f);
+    Vec3 upW = rotate(q, poi.up), fwdW = rotate(q, poi.fwd);
+    if (!g.frustum.sphereVisible(rel + upW * 6.0f, 16.0f)) continue;
+    Vec3 right = normalize(cross(fwdW, upW));
+    Mat4 m = modelFromBasis(right, upW, -fwdW, rel, 1.0f, 1.0f, 1.0f);
     drawMesh(prefab_[mesh], m, Vec3(1, 1, 1), 0.0f, 1.0f, 0.0f);
   }
 }
@@ -753,28 +883,35 @@ void Renderer::drawShip(Game& g) {
 
 void Renderer::drawPlayer(Game& g) {
   if (g.mode != Mode::OnFoot || !g.thirdPerson) return;
-  const Planet& P = g.sys.planets[(size_t)g.nearIdx];
+  const Planet& P = g.sys.planets[(size_t)g.pPlanet];
   Vec3 up = toF(normalize(g.pPos - P.center));
-  Vec3 fwd = g.pFwd - up * dot(g.pFwd, up);
-  fwd = normalize(fwd);
+  Vec3 fwd = normalize(g.pFwd - up * dot(g.pFwd, up));
   Vec3 right = normalize(cross(fwd, up));
-  Vec3 sd = toF(g.sunDirFor(g.nearIdx));
+  Vec3 sd = toF(g.sunDirFor(g.pPlanet));
   glUniform3f(lit_.sunDir, sd.x, sd.y, sd.z);
   Vec3 base = toF(g.pPos - g.camPos);
   const Vec3 accent(1.0f, 0.5f, 0.1f);
-  drawMesh(prefab_[MESH_PLAYER], modelFromBasis(right, up, -fwd, base, 1.0f, 1.0f, 1.0f), accent, 0.0f, 1.0f, 0.0f);
+  const float k = 0.88f;  // astronaut model scale (about 1.85 m tall)
+  drawMesh(prefab_[MESH_PLAYER], modelFromBasis(right, up, -fwd, base, k, k, k), accent, 0.0f, 1.0f, 0.0f);
+
   float swing = g.pGrounded ? std::sin(g.walkPhase) * 0.65f * saturate(g.pSpeedH / 5.0f) : 0.25f;
-  for (int s = -1; s <= 1; s += 2) {
-    float th = (float)s * swing;
+  auto limb = [&](int mesh, const Vec3& pivot, float th) {
     float c = std::cos(th), sn = std::sin(th);
     Vec3 upL = up * c - fwd * sn;
     Vec3 fwdL = fwd * c + up * sn;
-    Vec3 hip = base + up * 0.78f + right * (0.14f * (float)s);
-    drawMesh(prefab_[MESH_PLAYER_LEG], modelFromBasis(right, upL, -fwdL, hip, 1.0f, 1.0f, 1.0f), accent, 0.0f, 1.0f, 0.0f);
+    drawMesh(prefab_[mesh], modelFromBasis(right, upL, -fwdL, pivot, k, k, k), accent, 0.0f, 1.0f, 0.0f);
+  };
+  for (int s = -1; s <= 1; s += 2) {
+    float fs = (float)s;
+    limb(MESH_PLAYER_LEG, base + up * (0.90f * k) + right * (0.13f * k * fs), fs * swing);
+    float armTh = -fs * swing * 0.8f;
+    if (s > 0 && g.beamActive) armTh = 1.35f;  // aiming arm while mining
+    limb(MESH_PLAYER_ARM, base + up * (1.52f * k) + right * (0.36f * k * fs), armTh);
   }
 }
 
 void Renderer::drawTransparent(Game& g, const Mat4& vp, int, int h) {
+  const bool cruise = g.inCruise();
   glEnable(GL_BLEND);
   glDepthMask(GL_FALSE);
 
@@ -782,6 +919,7 @@ void Renderer::drawTransparent(Game& g, const Mat4& vp, int, int h) {
   glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
   glUseProgram(lit_.id);
   for (size_t i = 0; i < g.sys.planets.size(); i++) {
+    if (cruise) break;
     const Planet& P = g.sys.planets[i];
     if (!P.p.hasWater) continue;
     Vec3d rel = P.center - g.camPos;
@@ -799,6 +937,7 @@ void Renderer::drawTransparent(Game& g, const Mat4& vp, int, int h) {
   glUniformMatrix4fv(cloud_.vp, 1, GL_FALSE, vp.m);
   glUniform1f(cloud_.time, (float)std::fmod(g.time_, 3600.0));
   for (size_t i = 0; i < g.sys.planets.size(); i++) {
+    if (cruise) break;
     const Planet& P = g.sys.planets[i];
     if (P.p.atmoDensity < 0.3f || P.p.biome == Biome::Barren) continue;
     Vec3d rel = P.center - g.camPos;
@@ -818,7 +957,9 @@ void Renderer::drawTransparent(Game& g, const Mat4& vp, int, int h) {
     glUniform3f(cloud_.sunDir, sd.x, sd.y, sd.z);
     glUniform3f(cloud_.color, col.x, col.y, col.z);
     glUniform1f(cloud_.cover, cover);
-    Mat4 m = modelFromBasis(kRight, kUpV, kBack, toF(rel), rad, rad, rad);
+    Vec3 br, bu, bb;
+    basisOf(g.rotQ[i], br, bu, bb);  // clouds ride along with the planet's rotation
+    Mat4 m = modelFromBasis(br, bu, bb, toF(rel), rad, rad, rad);
     glUniformMatrix4fv(cloud_.model, 1, GL_FALSE, m.m);
     glCullFace(dist < (double)rad ? GL_FRONT : GL_BACK);
     glBindVertexArray(prefab_[MESH_SPHERE].vao);
@@ -831,6 +972,7 @@ void Renderer::drawTransparent(Game& g, const Mat4& vp, int, int h) {
   glUseProgram(atmo_.id);
   glUniformMatrix4fv(atmo_.vp, 1, GL_FALSE, vp.m);
   for (size_t i = 0; i < g.sys.planets.size(); i++) {
+    if (cruise) break;
     const Planet& P = g.sys.planets[i];
     if (P.p.atmoDensity <= 0.0f) continue;
     Vec3d rel = P.center - g.camPos;
@@ -848,7 +990,7 @@ void Renderer::drawTransparent(Game& g, const Mat4& vp, int, int h) {
     glDrawElements(GL_TRIANGLES, prefab_[MESH_SPHERE].count, GL_UNSIGNED_SHORT, nullptr);
   }
 
-  // Flat additive effects: landmark beams, scan pulse, mining beam.
+  // Flat additive effects: landmark beams, scan pulse, mining beam, jetpack flames.
   glUseProgram(flat_.id);
   glUniformMatrix4fv(flat_.vp, 1, GL_FALSE, vp.m);
   auto drawFlat = [&](int mesh, const Mat4& m, const Vec3& c, float a, float grad) {
@@ -861,12 +1003,12 @@ void Renderer::drawTransparent(Game& g, const Mat4& vp, int, int h) {
   };
   glDisable(GL_CULL_FACE);
   for (size_t i = 0; i < g.sys.planets.size(); i++) {
+    if (cruise) break;
     PlanetRuntime& R = g.runtime((int)i);
     if (!R.poisBuilt || !R.terrainMode) continue;
-    const Planet& P = g.sys.planets[i];
     for (const Poi& poi : R.pois) {
       if (R.usedPois.count(poi.id)) continue;
-      Vec3 rel = toF(P.center + poi.pos - g.camPos);
+      Vec3 rel = toF(g.toWorld((int)i, poi.pos) - g.camPos);
       float d = length(rel);
       if (d > 20000.0f || d < 6.0f) continue;
       Vec3 col = poi.type == PoiType::Monolith  ? Vec3(0.3f, 0.9f, 1.0f)
@@ -874,9 +1016,10 @@ void Renderer::drawTransparent(Game& g, const Mat4& vp, int, int h) {
                  : poi.type == PoiType::Wreck   ? Vec3(1.0f, 0.4f, 0.3f)
                                                 : Vec3(0.4f, 1.0f, 0.6f);
       float rad = std::max(1.2f, d * 0.0018f);
+      Vec3 upW = g.vecToWorld((int)i, poi.up);
       Vec3 t1, t2;
-      tangentBasis(poi.up, t1, t2);
-      Mat4 m = modelFromBasis(t1, poi.up, t2, rel, rad, 260.0f, rad);
+      tangentBasis(upW, t1, t2);
+      Mat4 m = modelFromBasis(t1, upW, t2, rel, rad, 260.0f, rad);
       drawFlat(MESH_CYLINDER, m, col, 0.55f, 1.0f);
     }
   }
@@ -901,38 +1044,60 @@ void Renderer::drawTransparent(Game& g, const Mat4& vp, int, int h) {
     }
   }
   if (g.mode == Mode::OnFoot && g.thirdPerson && g.pJetting) {
-    const Planet& P = g.sys.planets[(size_t)g.nearIdx];
+    const Planet& P = g.sys.planets[(size_t)g.pPlanet];
     Vec3 up = toF(normalize(g.pPos - P.center));
     Vec3 fwd = normalize(g.pFwd - up * dot(g.pFwd, up));
     Vec3 right = normalize(cross(fwd, up));
     Vec3 base = toF(g.pPos - g.camPos);
     float flick = 0.8f + 0.2f * std::sin((float)g.time_ * 55.0f);
     for (int s = -1; s <= 1; s += 2) {
-      Vec3 start = base + up * 0.7f - fwd * 0.3f + right * (0.12f * (float)s);
-      drawFlat(MESH_CYLINDER, modelFromBasis(right, -up, fwd, start, 0.09f, 1.3f * flick, 0.09f), Vec3(1.0f, 0.55f, 0.2f), 0.85f, 1.0f);
-      drawFlat(MESH_CYLINDER, modelFromBasis(right, -up, fwd, start, 0.05f, 0.8f * flick, 0.05f), Vec3(1.0f, 0.9f, 0.6f), 0.9f, 1.0f);
+      Vec3 start = base + up * 0.85f - fwd * 0.30f + right * (0.10f * (float)s);
+      drawFlat(MESH_CYLINDER, modelFromBasis(right, -up, fwd, start, 0.08f, 1.3f * flick, 0.08f), Vec3(1.0f, 0.55f, 0.2f), 0.85f, 1.0f);
+      drawFlat(MESH_CYLINDER, modelFromBasis(right, -up, fwd, start, 0.045f, 0.8f * flick, 0.045f), Vec3(1.0f, 0.9f, 0.6f), 0.9f, 1.0f);
     }
   }
   glEnable(GL_CULL_FACE);
 
-  // Particles.
-  if (!g.particles.empty()) {
-    std::vector<float> data;
-    data.reserve(g.particles.size() * 8);
-    for (const Particle& p : g.particles) {
-      Vec3 rel = toF(p.pos - g.camPos);
-      float a = saturate(p.life / p.maxLife);
-      data.push_back(rel.x); data.push_back(rel.y); data.push_back(rel.z);
-      data.push_back(p.col.x); data.push_back(p.col.y); data.push_back(p.col.z); data.push_back(a);
-      data.push_back(p.size);
-    }
+  // Particles and space dust (dust is fixed in space, so it streaks past when you fly fast).
+  std::vector<float> data;
+  data.reserve((g.particles.size() + 350) * 8);
+  for (const Particle& p : g.particles) {
+    Vec3 rel = toF(p.pos - g.camPos);
+    float a = saturate(p.life / p.maxLife);
+    data.push_back(rel.x); data.push_back(rel.y); data.push_back(rel.z);
+    data.push_back(p.col.x); data.push_back(p.col.y); data.push_back(p.col.z); data.push_back(a);
+    data.push_back(p.size);
+  }
+  if (g.skyAtmo < 0.6f && !cruise) {
+    const double cs = 60.0;
+    const int K = 3;
+    const long cx0 = (long)std::floor(g.camPos.x / cs), cy0 = (long)std::floor(g.camPos.y / cs),
+               cz0 = (long)std::floor(g.camPos.z / cs);
+    const float vis = 1.0f - g.skyAtmo / 0.6f;
+    for (int dz = -K; dz <= K; dz++)
+      for (int dy = -K; dy <= K; dy++)
+        for (int dx = -K; dx <= K; dx++) {
+          uint64_t hh = hashCombine(hashCombine((uint64_t)(cx0 + dx), (uint64_t)(cy0 + dy)), (uint64_t)(cz0 + dz));
+          if (u01(hh) < 0.45f) continue;
+          uint64_t hx = splitmix64(hh), hy = splitmix64(hx), hz = splitmix64(hy);
+          Vec3d wp(((double)(cx0 + dx) + (double)u01(hx)) * cs, ((double)(cy0 + dy) + (double)u01(hy)) * cs,
+                   ((double)(cz0 + dz) + (double)u01(hz)) * cs);
+          Vec3 rel = toF(wp - g.camPos);
+          float fade = saturate(1.0f - length(rel) / (float)(K * cs));
+          if (fade <= 0.0f) continue;
+          data.push_back(rel.x); data.push_back(rel.y); data.push_back(rel.z);
+          data.push_back(0.80f); data.push_back(0.85f); data.push_back(1.0f); data.push_back(0.55f * vis * fade);
+          data.push_back(2.2f);
+        }
+  }
+  if (!data.empty()) {
     glUseProgram(point_.id);
     glUniformMatrix4fv(point_.vp, 1, GL_FALSE, vp.m);
     glUniform1f(point_.scale, (float)h * 0.5f / g.tanY);
     glBindVertexArray(pointVao_);
     glBindBuffer(GL_ARRAY_BUFFER, pointVbo_);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(data.size() * sizeof(float)), data.data(), GL_STREAM_DRAW);
-    glDrawArrays(GL_POINTS, 0, (GLsizei)g.particles.size());
+    glDrawArrays(GL_POINTS, 0, (GLsizei)(data.size() / 8));
   }
   glDepthMask(GL_TRUE);
   glDisable(GL_BLEND);
@@ -959,8 +1124,10 @@ void Renderer::render(Game& g, int w, int h) {
   glCullFace(GL_BACK);
   glUseProgram(lit_.id);
   setLitFrame(g, vp);
-  for (size_t i = 0; i < g.sys.planets.size(); i++) drawPlanet(g, (int)i);
-  for (size_t i = 0; i < g.sys.planets.size(); i++) drawEntities(g, (int)i);
+  if (!g.inCruise()) {
+    for (size_t i = 0; i < g.sys.planets.size(); i++) drawPlanet(g, (int)i);
+    for (size_t i = 0; i < g.sys.planets.size(); i++) drawEntities(g, (int)i);
+  }
   drawShip(g);
   drawPlayer(g);
   drawTransparent(g, vp, w, h);

@@ -61,7 +61,7 @@ class Renderer : public MeshUploader {
   GLuint buildProgram(const char* vs, const char* fs);
   void drawMesh(const GpuMesh& m, const Mat4& model, const Vec3& tint, float emissive, float alpha, float spec);
   void drawSky(Game& g, float aspect, int w, int h, const Mat4& skyVP);
-  void buildStarBuffer(const Game& g);
+  void buildSkyBuffers(const Game& g);
   void drawPlayer(Game& g);
   void drawPlanet(Game& g, int i);
   void drawEntities(Game& g, int i);
@@ -76,9 +76,10 @@ class Renderer : public MeshUploader {
   PointLoc point_;
   StarLoc star_;
   CloudLoc cloud_;
-  GLuint starVao_ = 0, starVbo_ = 0;
-  int starCount_ = 0;
-  uint64_t starSeed_ = 0;
+  StarLoc galaxy_;
+  GLuint starVao_ = 0, starVbo_ = 0, galaxyVao_ = 0, galaxyVbo_ = 0;
+  int starCount_ = 0, galaxyCount_ = 0;
+  uint32_t starVersion_ = 0;
   GpuMesh prefab_[MESH_COUNT];
   std::vector<GpuMesh> patches_;
   std::vector<size_t> freePatchSlots_;

@@ -106,6 +106,7 @@ inline Quat normalize(const Quat& q) {
   if (l < 1e-12f) return Quat();
   return Quat(q.w / l, q.x / l, q.y / l, q.z / l);
 }
+inline Quat conj(const Quat& q) { return Quat(q.w, -q.x, -q.y, -q.z); }
 inline Quat quatAxisAngle(const Vec3& axis, float ang) {
   float s = std::sin(ang * 0.5f);
   return Quat(std::cos(ang * 0.5f), axis.x * s, axis.y * s, axis.z * s);
@@ -114,6 +115,12 @@ inline Vec3 rotate(const Quat& q, const Vec3& v) {
   Vec3 u(q.x, q.y, q.z);
   Vec3 t = cross(u, v) * 2.0f;
   return v + t * q.w + cross(u, t);
+}
+// Rotates a double-precision vector by a (float) quaternion.
+inline Vec3d rotate(const Quat& q, const Vec3d& v) {
+  Vec3d u((double)q.x, (double)q.y, (double)q.z);
+  Vec3d t = cross(u, v) * 2.0;
+  return v + t * (double)q.w + cross(u, t);
 }
 // Quaternion whose local X/Y/Z axes map to the given world right/up/back vectors.
 inline Quat quatFromBasis(const Vec3& r, const Vec3& u, const Vec3& b) {

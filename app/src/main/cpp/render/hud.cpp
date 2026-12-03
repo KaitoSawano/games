@@ -317,11 +317,13 @@ void Hud::render(Game& g, TouchController& tc, int w, int h, float ui) {
     // Speed readout above the bars: m/s or km/s, percent of light speed, and a log gauge up to c.
     const float c = kLightSpeed;
     float v = g.displaySpeed();
-    bool warp = g.warpT > 0.0f;
+    bool warp = g.jumpKind != JUMP_NONE;
     char b1[64], b2[64];
     if (warp) {
-      std::snprintf(b1, sizeof(b1), "WARP DRIVE");
-      std::snprintf(b2, sizeof(b2), "%.0fX LIGHT SPEED", g.speedInC());
+      double cm = g.speedInC();
+      std::snprintf(b1, sizeof(b1), g.jumpKind == JUMP_GALAXY ? "INTERGALACTIC" : "LIGHT DRIVE");
+      if (cm >= 1.0e6) std::snprintf(b2, sizeof(b2), "%.2E X C", cm);
+      else std::snprintf(b2, sizeof(b2), "%.0f X C", cm);
     } else {
       if (v < 1000.0f) std::snprintf(b1, sizeof(b1), "%.0f M/S", v);
       else std::snprintf(b1, sizeof(b1), "%.2f KM/S", v / 1000.0f);
@@ -368,7 +370,14 @@ void Hud::render(Game& g, TouchController& tc, int w, int h, float ui) {
   {
     std::string l1, l2;
     Vec3 c2 = kCyan;
-    if (g.nearAlt < (double)NP.p.atmoHeight * 1.5 || g.nearAlt < 20000.0) {
+    if (g.jumpKind != JUMP_NONE) {
+      l1 = g.jumpKind == JUMP_GALAXY ? "INTERGALACTIC JUMP" : "LIGHT DRIVE ENGAGED";
+      if (g.jumpKind == JUMP_STAR && g.warpTargetIdx >= 0 && g.warpTargetIdx < (int)g.neighbors.size())
+        l2 = "DESTINATION: " + g.neighbors[(size_t)g.warpTargetIdx].name;
+      else if (g.jumpKind == JUMP_GALAXY && g.galaxyTargetIdx >= 0 && g.galaxyTargetIdx < (int)g.galaxies.size())
+        l2 = "DESTINATION: " + g.galaxies[(size_t)g.galaxyTargetIdx].info.name;
+      else l2 = "TRAVELLING AT LIGHT SPEED";
+    } else if (g.nearAlt < (double)NP.p.atmoHeight * 1.5 || g.nearAlt < 20000.0) {
       l1 = NP.name + " - " + biomeName(NP.p.biome) + (NP.isMoon ? " MOON" : " PLANET");
       char b[128];
       std::snprintf(b, sizeof(b), "HAZARD: %s   GRAVITY: %.1f G   ATMOSPHERE: %s", hazardName(NP.p.hazard),
@@ -383,12 +392,22 @@ void Hud::render(Game& g, TouchController& tc, int w, int h, float ui) {
     text(l2, W * 0.5f, pad + 11.0f * (float)(fs + 1), std::max(1, fs - 1), c2, 0.95f, 1);
   }
 
-  // ---- top right: units and galaxy position
+  // ---- top right: units, galaxy, real-time clock
   {
-    text("UNITS " + std::to_string(g.units), W - 90.0f * ui, pad, fs, Vec3(1.0f, 0.9f, 0.4f), 0.95f, 2);
-    char b[64];
-    std::snprintf(b, sizeof(b), "GALAXY %d,%d,%d  JUMPS %d", g.gx, g.gy, g.gz, g.jumpCount);
-    text(b, W - 90.0f * ui, pad + 10.0f * (float)fs, std::max(1, fs - 1), Vec3(0.7f, 0.8f, 0.9f), 0.9f, 2);
+    const int sc = std::max(1, fs - 1);
+    float rx = W - pad, ty = pad;
+    text("UNITS " + std::to_string(g.units), rx, ty, fs, Vec3(1.0f, 0.9f, 0.4f), 0.95f, 2);
+    ty += 10.0f * (float)fs;
+    text(g.galaxy.name + " " + galaxyTypeName(g.galaxy.type), rx, ty, sc, Vec3(0.7f, 0.85f, 1.0f), 0.95f, 2);
+    ty += 10.0f * (float)sc;
+    char b[96];
+    std::snprintf(b, sizeof(b), "CELL %d,%d,%d  JUMPS %d/%d", g.gx, g.gy, g.gz, g.jumpCount, g.galaxyJumps);
+    text(b, rx, ty, sc, Vec3(0.7f, 0.8f, 0.9f), 0.9f, 2);
+    ty += 10.0f * (float)sc;
+    double secs = std::fmod(g.universeTime, 86400.0);
+    int hh = (int)(secs / 3600.0), mm = (int)(std::fmod(secs, 3600.0) / 60.0), ss = (int)std::fmod(secs, 60.0);
+    std::snprintf(b, sizeof(b), "UTC %02d:%02d:%02d  TIME X%ld", hh, mm, ss, (long)Game::timeScaleOf(g.timeScaleIdx));
+    text(b, rx, ty, sc, g.timeScaleIdx ? Vec3(1.0f, 0.8f, 0.4f) : Vec3(0.7f, 0.8f, 0.9f), 0.9f, 2);
   }
 
   // ---- crosshair, mining target, interaction prompt
@@ -411,7 +430,7 @@ void Hud::render(Game& g, TouchController& tc, int w, int h, float ui) {
       double bd = 9.0;
       for (const Poi& poi : R.pois) {
         if (R.usedPois.count(poi.id)) continue;
-        double d = length(NP.center + poi.pos - g.pPos);
+        double d = length(g.toWorld(g.nearIdx, poi.pos) - g.pPos);
         if (d < bd) { bd = d; prompt = "USE: " + poi.name; }
       }
       if (prompt.empty() && g.sLanded && length(g.sPos - g.pPos) < 12.0) prompt = "USE: ENTER SHIP";
@@ -435,14 +454,27 @@ void Hud::render(Game& g, TouchController& tc, int w, int h, float ui) {
         text(b, sx, sy + 32.0f * ui, fs, Vec3(1.0f, 0.9f, 0.4f), 1.0f, 1);
       }
       text("WARP TARGET LOCKED - PRESS WARP", W * 0.5f, H * 0.72f, fs, Vec3(1.0f, 0.9f, 0.4f), 0.95f, 1);
-    } else if (g.warpT <= 0.0f) {
-      text("AIM AT A STAR TO PLOT A WARP JUMP", W * 0.5f, H * 0.72f, std::max(1, fs - 1), Vec3(0.75f, 0.85f, 0.95f), 0.8f, 1);
+    } else if (g.jumpKind == JUMP_NONE && !g.galaxyTargetValid) {
+      text("AIM AT A STAR (WARP) OR A DISTANT GALAXY (GXY)", W * 0.5f, H * 0.72f, std::max(1, fs - 1),
+           Vec3(0.75f, 0.85f, 0.95f), 0.8f, 1);
+    }
+    if (g.galaxyTargetValid) {
+      const GalaxyView& t = g.galaxies[(size_t)g.galaxyTargetIdx];
+      float sx, sy, d;
+      if (g.project(g.camPos + toD(t.dir) * 1.0e7, W, H, sx, sy, d)) {
+        const Vec3 gc(0.6f, 0.8f, 1.0f);
+        ring(sx, sy, 34.0f * ui, 3.0f, gc, 0.95f);
+        char b[128];
+        std::snprintf(b, sizeof(b), "%s %s  %.1f MLY", t.info.name.c_str(), galaxyTypeName(t.info.type), t.distMly);
+        text(b, sx, sy + 42.0f * ui, fs, gc, 1.0f, 1);
+      }
+      text("GALAXY LOCKED - PRESS GXY (50 SODIUM)", W * 0.5f, H * 0.72f + 12.0f * (float)fs, fs, Vec3(0.6f, 0.8f, 1.0f), 0.95f, 1);
     }
   }
 
   // ---- markers
   int markers = 0;
-  for (size_t i = 0; i < g.sys.planets.size() && markers < 30; i++) {
+  for (size_t i = 0; i < g.sys.planets.size() && markers < 30 && !g.inCruise(); i++) {
     const Planet& P = g.sys.planets[i];
     double d = length(P.center - g.camPos);
     if (d < (double)P.p.radius * 2.2) continue;
@@ -459,25 +491,25 @@ void Hud::render(Game& g, TouchController& tc, int w, int h, float ui) {
         auto it = g.scanned.find(e.id);
         if (it == g.scanned.end() || it->second < g.time_) continue;
         int r = resourceOf(e.type);
-        marker(g, NP.center + e.pos + toD(e.up) * 1.5, resourceName(r), resourceColor(r), 4.0f);
+        marker(g, g.toWorld(g.nearIdx, e.pos + toD(e.up) * 1.5), resourceName(r), resourceColor(r), 4.0f);
         markers++;
       }
       for (const Poi& poi : R.pois) {
         if (R.usedPois.count(poi.id) || !R.discoveredPois.count(poi.id)) continue;
-        marker(g, NP.center + poi.pos + toD(poi.up) * 12.0, poi.name, Vec3(1.0f, 0.95f, 0.5f), 20.0f);
+        marker(g, g.toWorld(g.nearIdx, poi.pos + toD(poi.up) * 12.0), poi.name, Vec3(1.0f, 0.95f, 0.5f), 20.0f);
       }
     }
   } else if (g.nearAlt < 700.0) {
     PlanetRuntime& R = g.runtime(g.nearIdx);
     for (const Poi& poi : R.pois) {
       if (R.usedPois.count(poi.id) || !R.discoveredPois.count(poi.id)) continue;
-      marker(g, NP.center + poi.pos + toD(poi.up) * 12.0, poi.name, Vec3(1.0f, 0.95f, 0.5f), 20.0f);
+      marker(g, g.toWorld(g.nearIdx, poi.pos + toD(poi.up) * 12.0), poi.name, Vec3(1.0f, 0.95f, 0.5f), 20.0f);
     }
   }
 
   // ---- toasts
   {
-    float ty = H * 0.17f;
+    float ty = H * 0.21f;
     for (const Toast& t : g.toasts) {
       float a = std::min(1.0f, t.ttl / 1.0f);
       float tw = textWidth(t.text, fs) + 16.0f;
@@ -490,13 +522,15 @@ void Hud::render(Game& g, TouchController& tc, int w, int h, float ui) {
     }
   }
 
-  // ---- intro hint
-  if (g.introTimer < 16.0f && onFoot) {
-    float a = saturate((16.0f - g.introTimer) / 3.0f);
+  // ---- intro hint (left side, clear of the character, the bars and the sticks)
+  if (g.introTimer < 18.0f && onFoot) {
+    float a = saturate((18.0f - g.introTimer) / 3.0f);
     int sc = std::max(1, fs - 1);
-    text("LEFT STICK: MOVE   DRAG RIGHT SIDE: LOOK", W * 0.5f, H - 36.0f * ui - 10.0f * (float)sc, sc, kWhite, a, 1);
-    text("JUMP: TAP/HOLD JETPACK   MINE: HOLD ON A DEPOSIT   SCAN: TAG RESOURCES   CAM: 1ST/3RD PERSON", W * 0.5f,
-         H - 36.0f * ui, sc, kWhite, a, 1);
+    float hy = H * 0.46f, hx = pad;
+    static const char* lines[] = {"LEFT STICK: MOVE", "DRAG RIGHT SIDE: LOOK", "JUMP: TAP, HOLD = JETPACK", "MINE: HOLD ON A DEPOSIT",
+                                  "SCAN: TAG RESOURCES", "CAM: 1ST / 3RD PERSON", "TIME: SPEED UP PLANET MOTION"};
+    rect(hx - 6, hy - 6, 30.0f * 6.0f * (float)sc, 7.0f * (10.0f * (float)sc) + 8.0f, kPanel, 0.4f * a);
+    for (int i = 0; i < 7; i++) text(lines[i], hx, hy + (float)i * 10.0f * (float)sc, sc, kWhite, a);
   }
 
   // ---- touch controls
@@ -514,8 +548,12 @@ void Hud::render(Game& g, TouchController& tc, int w, int h, float ui) {
       ring(tc.steerCx, tc.steerCy, tc.steerMax(), 3.0f, Vec3(1.0f, 0.7f, 0.3f), 0.5f);
       circle(tc.steerCx + tc.steerKx, tc.steerCy + tc.steerKy, 24.0f * ui, Vec3(1.0f, 0.7f, 0.3f), 0.5f);
     }
+    static const char* timeLabels[4] = {"X1", "X60", "X600", "X3600"};
+    tc.btn[BTN_TIME].label = timeLabels[g.timeScaleIdx & 3];
+    tc.btn[BTN_SND].label = g.soundOn ? "SND" : "MUTE";
     for (int i = 0; i < BTN_COUNT; i++) {
       const TouchButton& b = tc.btn[i];
+      if (!b.visible) continue;
       circle(b.x, b.y, b.r, b.down ? Vec3(0.3f, 0.6f, 0.8f) : body, b.down ? 0.75f : 0.5f);
       ring(b.x, b.y, b.r, 2.5f, kCyan, b.down ? 0.95f : 0.6f);
       int sc = std::max(1, std::min(fs, (int)(b.r * 1.5f / (6.0f * (float)std::max<size_t>(1, std::string(b.label).size())))));
@@ -553,15 +591,15 @@ void Hud::render(Game& g, TouchController& tc, int w, int h, float ui) {
   }
 
   // ---- warp flash overlay (drawn last so it covers everything)
-  if (g.warpT > 0.0f) {
+  if (g.jumpKind != JUMP_NONE) {
     // Star streaks rushing outward from the centre, strongest around the jump.
-    float inten = saturate(std::sin(kPi * saturate(g.warpT / 3.2f)));
+    float inten = saturate(std::sin(kPi * saturate(g.jumpT / g.jumpTotal)));
     float maxR = std::sqrt(W * W + H * H) * 0.6f;
     for (int i = 0; i < 170; i++) {
       uint64_t hh = hashCombine((uint64_t)i, 1234u);
       float ang = u01(hh) * 2.0f * kPi;
       float speedK = 0.6f + 1.4f * u01(hashCombine(hh, 3u));
-      float phase = u01(hashCombine(hh, 2u)) + g.warpT * speedK;
+      float phase = u01(hashCombine(hh, 2u)) + g.jumpT * speedK;
       phase -= std::floor(phase);
       float r0 = phase * phase * maxR + 12.0f * ui;
       float len = (8.0f + 0.35f * r0) * inten;

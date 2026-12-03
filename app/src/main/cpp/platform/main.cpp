@@ -10,10 +10,13 @@
 #include <time.h>
 
 #include <memory>
+#include <ctime>
 
 #include "../game/game.h"
 #include "../render/hud.h"
 #include "../render/renderer.h"
+#include "audio_android.h"
+#include "audio_synth.h"
 #include "log.h"
 #include "touch.h"
 
@@ -46,6 +49,8 @@ struct Engine {
   sg::TouchController touch;
   std::unique_ptr<sg::Game> game;
   sg::InputState input;
+  sg::AudioSynth synth;
+  sg::AndroidAudio audio{&synth};
 
   bool active() const { return hasWindow && hasFocus && glReady; }
 
@@ -96,11 +101,34 @@ struct Engine {
     if (!renderer.init() || !hud.init()) return false;
     if (!game) {
       game.reset(new sg::Game(&renderer));
-      game->newGame(kUniverseSeed);
+      // Planet and star positions follow the real-world clock (seconds since the Unix epoch).
+      game->newGame(kUniverseSeed, (double)std::time(nullptr));
     }
     lastTime = nowSeconds();
     glReady = true;
     return true;
+  }
+
+  // Maps the game state onto the continuous audio layers and forwards queued sound events.
+  void updateAudio() {
+    const sg::Game& g = *game;
+    sg::AudioParams& p = synth.params;
+    const bool inShip = g.mode == sg::Mode::InShip;
+    const bool jumping = g.jumpKind != sg::JUMP_NONE;
+    const bool flying = inShip && !g.sLanded;
+    const float spd = g.sSpeed;
+    p.master.store(g.soundOn ? 0.85f : 0.0f);
+    p.engine.store(jumping ? 0.9f : (flying ? 0.35f + 0.65f * sg::saturate(spd / 1500.0f) : 0.0f));
+    p.enginePitch.store(jumping ? 1.0f : sg::saturate(spd / 4000.0f));
+    p.pulse.store(g.sPulse ? 1.0f : 0.0f);
+    p.wind.store(g.atmoCam * (inShip ? 0.25f + 0.75f * sg::saturate(spd / 500.0f) : 0.45f));
+    p.jet.store((!inShip && g.pJetting) ? 1.0f : 0.0f);
+    p.beam.store(g.beamActive ? 1.0f : 0.0f);
+    p.beamPitch.store(g.mineTargetValid ? 1.0f - g.mineTargetFrac : 0.0f);
+    p.space.store(sg::saturate(1.0f - g.atmoCam * 1.5f));
+    p.warp.store(g.warpIntensity());
+    for (int ev : game->soundEvents) synth.trigger(ev);
+    game->soundEvents.clear();
   }
 
   void termDisplay() {
@@ -142,6 +170,11 @@ struct Engine {
     }
     input.clearEdges();
 
+    updateAudio();
+    if (audio.needsRestart()) {
+      audio.stop();
+      audio.start();
+    }
     game->prepareFrame((float)width / (float)(height > 0 ? height : 1));
     renderer.render(*game, width, height);
     hud.render(*game, touch, width, height, ui);
@@ -172,9 +205,11 @@ void handleCmd(android_app* app, int32_t cmd) {
     case APP_CMD_GAINED_FOCUS:
       e->hasFocus = true;
       e->lastTime = nowSeconds();
+      e->audio.start();
       break;
     case APP_CMD_LOST_FOCUS:
       e->hasFocus = false;
+      e->audio.stop();
       break;
     default:
       break;
@@ -231,6 +266,7 @@ void android_main(android_app* app) {
     while (ALooper_pollAll(engine.active() ? 0 : -1, nullptr, &events, (void**)&source) >= 0) {
       if (source) source->process(app, source);
       if (app->destroyRequested) {
+        engine.audio.stop();
         engine.termDisplay();
         return;
       }

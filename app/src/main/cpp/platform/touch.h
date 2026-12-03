@@ -5,13 +5,14 @@
 
 namespace sg {
 
-enum ButtonId { BTN_A = 0, BTN_B, BTN_C, BTN_D, BTN_E, BTN_INV, BTN_CAM, BTN_COUNT };
+enum ButtonId { BTN_A = 0, BTN_B, BTN_C, BTN_D, BTN_E, BTN_INV, BTN_CAM, BTN_TIME, BTN_SND, BTN_GXY, BTN_COUNT };
 
 struct TouchButton {
   float x = 0, y = 0, r = 0;
   const char* label = "";
   bool down = false;
   bool pressedEdge = false;
+  bool visible = true;
 };
 
 class TouchController {

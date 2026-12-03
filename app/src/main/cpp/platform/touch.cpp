@@ -21,16 +21,26 @@ void TouchController::layout() {
   btn[BTN_C].x = W - 80.0f * ui;  btn[BTN_C].y = H - 275.0f * ui; btn[BTN_C].r = 40.0f * ui;
   btn[BTN_D].x = W - 235.0f * ui; btn[BTN_D].y = H - 215.0f * ui; btn[BTN_D].r = 44.0f * ui;
   btn[BTN_E].x = W - 355.0f * ui; btn[BTN_E].y = H - 150.0f * ui; btn[BTN_E].r = 38.0f * ui;
-  btn[BTN_INV].x = W - 52.0f * ui; btn[BTN_INV].y = 52.0f * ui;   btn[BTN_INV].r = 32.0f * ui;
+  // Top row (below the info text): INV, CAM, TIME, SND.
+  const float topY = 92.0f * ui;
+  btn[BTN_INV].x = W - 48.0f * ui;  btn[BTN_INV].y = topY; btn[BTN_INV].r = 30.0f * ui;
   btn[BTN_INV].label = "INV";
-  btn[BTN_CAM].x = W - 134.0f * ui; btn[BTN_CAM].y = 52.0f * ui;  btn[BTN_CAM].r = 30.0f * ui;
+  btn[BTN_CAM].x = W - 120.0f * ui; btn[BTN_CAM].y = topY; btn[BTN_CAM].r = 30.0f * ui;
   btn[BTN_CAM].label = "CAM";
+  btn[BTN_TIME].x = W - 192.0f * ui; btn[BTN_TIME].y = topY; btn[BTN_TIME].r = 30.0f * ui;
+  btn[BTN_TIME].label = "TIME";
+  btn[BTN_SND].x = W - 264.0f * ui; btn[BTN_SND].y = topY; btn[BTN_SND].r = 30.0f * ui;
+  btn[BTN_SND].label = "SND";
+  btn[BTN_GXY].x = W - 345.0f * ui; btn[BTN_GXY].y = H - 275.0f * ui; btn[BTN_GXY].r = 34.0f * ui;
+  btn[BTN_GXY].label = "GXY";
 }
 
 void TouchController::setContext(bool inShip, bool landed, bool landing, bool invOpen) {
   inShip_ = inShip;
   landed_ = landed;
   invOpen_ = invOpen;
+  btn[BTN_GXY].visible = inShip && !landed;
+  if (!btn[BTN_GXY].visible) btn[BTN_GXY].down = false;
   if (!inShip) {
     btn[BTN_A].label = "JUMP";
     btn[BTN_B].label = "MINE";
@@ -84,6 +94,7 @@ void TouchController::onTouch(int action, int id, float x, float y) {
       return;
     }
     for (int i = 0; i < BTN_COUNT; i++) {
+      if (!btn[i].visible) continue;
       float dx = x - btn[i].x, dy = y - btn[i].y, rr = btn[i].r * 1.2f;
       if (dx * dx + dy * dy <= rr * rr) {
         slot->role = ROLE_BTN;
@@ -164,6 +175,9 @@ void TouchController::fill(InputState& out) {
   }
   if (btn[BTN_INV].pressedEdge) out.invPressed = true;
   if (btn[BTN_CAM].pressedEdge) out.camPressed = true;
+  if (btn[BTN_TIME].pressedEdge) out.timePressed = true;
+  if (btn[BTN_SND].pressedEdge) out.sndPressed = true;
+  if (btn[BTN_GXY].pressedEdge) out.galaxyPressed = true;
   for (int i = 0; i < BTN_COUNT; i++) btn[i].pressedEdge = false;
   if (tapped_) {
     out.tapped = true;

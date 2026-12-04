@@ -71,6 +71,26 @@ jobs:
           "$SDKMANAGER" --install "platform-tools" "platforms;${PLATFORM_VERSION}" "build-tools;${BUILD_TOOLS_VERSION}" \
             "ndk;${NDK_VERSION}" "cmake;${CMAKE_VERSION}"
 
+      - name: Native compile check (real NDK clang, prints the actual errors)
+        shell: bash
+        run: |
+          # Compiles every C++ file with the same compiler and warning flags Gradle uses, so any error
+          # is shown here in a short log instead of being buried in the Gradle stack trace.
+          NDK="$ANDROID_SDK_ROOT/ndk/$NDK_VERSION"
+          CXX="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android26-clang++"
+          GLUE="$NDK/sources/android/native_app_glue"
+          C=app/src/main/cpp
+          status=0
+          for f in $C/game/*.cpp $C/render/*.cpp $C/platform/*.cpp; do
+            if ! "$CXX" -std=c++17 -O1 -Wall -Wformat -Werror=format-security -fsyntax-only -I"$GLUE" "$f" 2> /tmp/clang_err.txt; then
+              echo "::error file=$f::C++ compile failed"
+              echo "=================== $f ==================="
+              head -n 60 /tmp/clang_err.txt
+              status=1
+            fi
+          done
+          exit $status
+
       - name: Set up Gradle (with dependency cache)
         uses: gradle/actions/setup-gradle@v4
         with:

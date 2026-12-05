@@ -1,5 +1,6 @@
 #include "audio_synth.h"
 
+#include <algorithm>
 #include <cmath>
 
 namespace sg {
@@ -10,7 +11,7 @@ inline float clampf1(float v, float lo, float hi) { return v < lo ? lo : (v > hi
 inline float expSweep(float f0, float f1, float u) { return f0 * std::pow(f1 / f0, clampf1(u, 0.0f, 1.0f)); }
 }  // namespace
 
-AudioSynth::AudioSynth(int sampleRate) : sr_(sampleRate), dt_(1.0f / (float)sampleRate) {
+AudioSynth::AudioSynth(int sampleRate) : dt_(1.0f / (float)sampleRate) {
   for (int i = 0; i < kRing; i++) ring_[i] = 0;
 }
 

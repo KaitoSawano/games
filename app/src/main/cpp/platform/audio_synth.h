@@ -45,7 +45,6 @@ class AudioSynth {
   float voiceSample(Voice& v);
   void spawn(int type);
 
-  int sr_;
   float dt_;
   Voice voices_[kMaxVoices];
   int ring_[kRing];
